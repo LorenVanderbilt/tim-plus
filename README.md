@@ -97,7 +97,7 @@ You need Python 3, [ngdevkit](https://github.com/dciabrin/ngdevkit)'s `m68k-neog
   screens with the last accepted run (`tests/clips.txt`). `tools/release.py` makes the release files: the web
   patcher's copy for this game (from the shared patcher, ../neogeo-patcher, next to this repo; `--publish` also
   updates its live page), the xdelta patches and each system's package.
-- `art/` - redrawn graphics the patches read. `docs/` - notes on the game's internals.
+- `art/` - redrawn graphics the patches read.
 
 ## Credits
 
