@@ -51,13 +51,14 @@ welcome: open an issue here, or leave a comment on the itch.io page.
 You need your own copy of the MAME ROM set **irrmaze** (The Irritating Maze / Ultra Denryu Iraira Bou). No game data
 is included here.
 
-**The easy way:** the patcher on the [itch.io page](https://powerwindows.itch.io/the-irritating-maze-plus) runs in
-your browser (your files are never uploaded). Drop in `irrmaze.zip` or a Darksoft-style `irrmaze` folder, pick
+**The easy way:** the [patcher](https://lorenvanderbilt.github.io/neogeo-patcher/?game=timplus) runs in your
+browser (your files are never uploaded). Drop in `irrmaze.zip` or a Darksoft-style `irrmaze` folder, pick
 RetroArch, MAME, BackBit Platinum, MiSTer or Analogue Pocket, and download a zip laid out for that system, with a
 README of where it goes and which settings to use.
 
-**By hand:** the xdelta download (on the itch.io page) has a patch per file, the original files' checksums and the
-same per-system steps. The patches change these files of the set; check yours match before patching:
+**Offline or by hand:** the patch kit (on the itch.io page) has the same patcher as one offline file, plus a "patch
+by hand" folder: an xdelta patch per file, the original files' checksums and the same per-system steps. The patches
+change these files of the set; check yours match before patching:
 
 | File | Size | CRC32 | SHA-1 |
 |---|---|---|---|
@@ -75,10 +76,11 @@ The sound files aren't patched, but check them too: an older bad dump of 236-v2 
 | 236-v2.v2 | 1048576 | 72e3add7 | dc49f05274693255416d2e41ecc088027b798eb9 |
 
 Play it on the Neo Geo **AES** (home console) or a standard **MVS**: in MAME, `mame aes -cart irrmaze` or
-`mame ng_mv4f -cart1 irrmaze`. In RetroArch's FinalBurn Neo it starts as an MVS; for the home console version, set
-the BIOS to a Universe BIOS (any version) in AES mode.
+`mame ng_mv4f -cart1 irrmaze`. In RetroArch's FinalBurn Neo it plays in whichever mode the core options' BIOS is set
+to. That setting starts on an MVS BIOS, so for the home console version set it to an AES BIOS, or a Universe BIOS
+(any version) in AES mode.
 
-**Tested on:** a real Neo Geo on a CRT (BackBit Platinum, AES and MVS modes), the Analogue Pocket (AES and MVS
+**Tested on:** a BackBit Platinum cart on a CMVS, in both AES and MVS mode, on a CRT; the Analogue Pocket (AES and MVS
 modes), RetroArch FinalBurn Neo on a Retroid Pocket, and MAME on macOS. MiSTer should work but is untested -
 reports welcome.
 

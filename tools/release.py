@@ -159,8 +159,9 @@ def packages(version, private=False):
              "README.txt   this file"],
             ["Copy timplus.zip and timplus.dat into the folder with your other Neo Geo games, side by side. The Neo"
              " Geo BIOS, neogeo.zip, needs to be in that folder or in RetroArch's system folder.",
-             "In RetroArch, choose Load Content, pick timplus.zip and the core \"Arcade (FinalBurn Neo)\". It starts"
-             " as an arcade MVS: insert a coin, then Start.",
+             "In RetroArch, choose Load Content, pick timplus.zip and the core \"Arcade (FinalBurn Neo)\". It plays in"
+             " whichever mode the core options' BIOS is set to. That setting starts on an MVS BIOS, so it plays as"
+             " an arcade game: insert a coin, then Start.",
              "For the home console version (title menu, options, 2P CHALLENGE): Quick Menu > Core Options, set the"
              " BIOS to a Universe BIOS (any version your neogeo.zip has) with its Unibios mode on AES, or"
              " to an AES BIOS. Then Quick Menu > Restart."],
@@ -169,7 +170,7 @@ def packages(version, private=False):
              "\"Romset is unknown\": timplus.dat isn't in the same folder as timplus.zip, or the FinalBurn Neo core is"
              " older than mid-2024. Update it with Online Updater > Update Installed Cores.",
              "Use FinalBurn Neo, not RetroArch's MAME cores: those run the game as its trackball cabinet only.",
-             "Not tested in RetroArch yet: it should work, but please report how it goes."]),
+             "Tested in RetroArch (FinalBurn Neo) on a Retroid Pocket."]),
         pkg("mame", "MAME", "On a computer: Windows, Mac, Linux",
             "IrritatingMazePlus-MAME.zip",
             [["timplus/irrmaze.zip", "zip", GAME_FILES], ["timplus/neogeo.xml", "list", None]],
@@ -193,7 +194,7 @@ def packages(version, private=False):
         pkg("backbit", "BackBit Platinum", "A real Neo Geo, with the BackBit flash cart",
             "IrritatingMazePlus-BackBit.zip",
             [["%s/%s" % (BACKBIT_FOLDER, n), "file", n] for n in GAME_FILES],
-            "BackBit Platinum MVS",
+            "BackBit Platinum cart",
             ["%s/  the game's files, ready for the cart" % BACKBIT_FOLDER,
              "README.txt  this file"],
             ["Copy the \"%s\" folder into the NeoGeo folder on the cart's SD card. Putting it inside a genre"
@@ -203,7 +204,7 @@ def packages(version, private=False):
              "Choose %s from the cart's menu." % BACKBIT_FOLDER],
             ["Copying from a Mac adds hidden \"._\" files the cart can pick up by mistake. Eject the card properly,"
              " or run dot_clean on the folder first.",
-             "Tested on a BackBit Platinum in a Neo Geo (AES and MVS modes), on a CRT TV."]),
+             "Tested on a BackBit Platinum cart on a CMVS, in both AES and MVS mode, on a CRT TV."]),
         pkg("mister", "MiSTer", "The NeoGeo core, Darksoft-style folder",
             "IrritatingMazePlus-MiSTer.zip",
             [["irrmaze/%s" % n, "darksoft", n] for n in dark],
@@ -463,15 +464,16 @@ MAME set (MAME, RetroArch, most emulators)
 
 RetroArch, Final Burn Neo core
   Patch the MAME set's files as above, but zip them as timplus.zip instead, and put it in your ROMs folder with
-  fbneo/timplus.dat from this zip next to it (and neogeo.zip). Load timplus.zip: it starts as an arcade MVS. For
-  the home console version, set the core options' BIOS to a Universe BIOS (any version, its mode AES) or an AES
-  BIOS, and restart.
+  fbneo/timplus.dat from this zip next to it (and neogeo.zip). Load timplus.zip: it plays in whichever mode the
+  core options' BIOS is set to, which starts on an MVS BIOS (insert a coin). For the
+  home console version, set the core options' BIOS to a Universe BIOS (any version, its mode AES) or an AES BIOS,
+  and restart.
 
 Darksoft-style set (MiSTer, Analogue Pocket)
   If you have the game as a Darksoft-style folder (prom, srom, m1rom, crom0, vroma0, fpga), apply the files in
   darksoft/ the same way. vroma0 and fpga don't change.
 
-BackBit Platinum MVS
+BackBit Platinum cart
   Patch the MAME set's files as above and put them (no zip, no BIOS files) in a folder of their own inside
   NeoGeo/ on the card. Arcade Mode AES for the home console version, MVS for the arcade one.
 """
