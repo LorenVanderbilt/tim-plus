@@ -52,7 +52,7 @@ def apply(rom):
     table = find_once(rom, originals, "patch 220's copy of the staff roll's script table")
 
     data = lambda b: ", ".join("0x%02X" % c for c in b)
-    heads = "\n".join("head_%d: .byte %s" % (i, data(m220.script(*m220.heading_tiles(w), 0x14)))
+    heads = "\n    .even\n".join("head_%d: .byte %s" % (i, data(m220.script(*m220.heading_tiles(w), 0x14)))
                       for i, w in HEADINGS.items())
     code = f"""
     bra.w queue                         | +0: the fix-script queue
@@ -69,8 +69,12 @@ queue:
     lea blink(%pc),%a6
 9:  jmp 0x{queue_hook:X}                | the earlier patches' hook (it does the instruction 0x1F14 held)
 
+| (each script starts on an even address: the runner reads its first word - an odd one is an address error)
+    .even
 show: .byte {data(heading_line(WORD, True))}
+    .even
 blink: .byte {data(heading_line(WORD, False))}
+    .even
 {heads}
     .even
 """
