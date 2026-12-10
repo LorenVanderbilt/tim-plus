@@ -375,3 +375,193 @@ ex: st 0x{BLACK_BD:X}
     sprites_off = entry + 2 + int.from_bytes(rom.data[entry + 2:entry + 4], "big", signed=True) + 16
     assert rom.data[sprites_off:sprites_off + 2] == bytes.fromhex("4A39"), "patch 270's sprites_off not found"
     rom.write(0x156F0, jsr(sprites_off), expect=jsr(0xC004C8), why="the title's set-up: sprite heights off first")
+
+    # After a zap (a miss; a practice miss), back to the checkpoint: patch 300's black_first (0x97D4 / 0x980E: the
+    # black cover, every sprite's height 0, the system ROM's clear) and then the game's own clear (0x2640-0x267C) ran
+    # from line 13 down the screen while the course was still showing - on the Pocket a frame of the old course at
+    # the top, a thick band of static and broken-up sprites (the user's photo, 2026-12-09; MAME shows a clean cut).
+    # Hiding the sprites (heights 0) wasn't enough: the vblank puts some heights back each frame, and the clearing
+    # showed through as blue bars and static (the Pocket, 2026-12-10). With the Plus on, the black cover and then the
+    # sprite colours (palettes 16-253, black) are written in the gaps between pictures - the cover and a few in the
+    # first, the rest in the next
+    # (waited for with interrupts off; the vblank interrupt comes a little late, over black) - and the system ROM's
+    # clear and the rest go on behind a black screen. (The game blanks the same palettes itself later, and reloads.)
+    MISS_CLEARS = [0x97D4, 0x980E]      # jsr patch 270's black_first: a miss, a practice miss
+    targets = {int.from_bytes(rom.data[s + 2:s + 6], "big") for s in MISS_CLEARS}
+    assert len(targets) == 1 and all(rom.data[s:s + 2] == bytes.fromhex("4EB9") for s in MISS_CLEARS)
+    first = targets.pop()
+    assert rom.data[first:first + 2] == bytes.fromhex("6000")
+    black_first = first + 2 + int.from_bytes(rom.data[first + 2:first + 4], "big", signed=True)
+    # black_first: tst.b PLUS_OFF; bne.w ...; jsr WIPE (the black cover); sprites_off (+16): heights 0, system clear
+    assert rom.data[black_first + 10:black_first + 12] == bytes.fromhex("4EB9")
+    wipe = int.from_bytes(rom.data[black_first + 12:black_first + 16], "big")
+    assert wipe == 0x17D20 and rom.data[wipe:wipe + 2] == bytes.fromhex("4EF9")
+    wipe270 = int.from_bytes(rom.data[wipe + 2:wipe + 6], "big")
+    # Patch 270's black cover (0x17D20 -> its row-by-row fill) writes a tile every 8 CPU cycles; the video chip
+    # needs 12 between writes, and on real hardware the faster ones are dropped: the cover had holes along the right
+    # of its rows, and the colours behind showed through as blue bars, then orange ones as the course came back (the
+    # Pocket, 2026-12-10; MAME takes every write). With the Plus on, the same cover a tile every 12 cycles - for
+    # every screen change that uses it.
+    cover = rom.place_code(f"""
+    tst.b 0x{PLUS_OFF:X}
+    bne.w 9f
+    movem.l %d0-%d2/%a0,-(%sp)
+    lea 0x3C0002,%a0
+    move.w #32,2(%a0)                   | a row at a time from the top
+    move.w #0x7000,%d2
+    move.w #0xBFD0,%d0
+    moveq #31,%d1
+1:  move.w %d2,-2(%a0)
+    .rept 40
+    move.w %d0,(%a0)
+    nop                                 | 12 cycles a tile
+    .endr
+    addq.w #1,%d2
+    dbf %d1,1b
+    move.w #0xBFC0,0x38(%a5)            | as the original (the bottom line's text tiles)
+    movem.l (%sp)+,%d0-%d2/%a0
+    rts
+9:  jmp 0x{wipe270:X}
+""", why="the black cover: a tile every 12 cycles (real hardware drops faster writes)")
+    rom.write(wipe + 2, cover.to_bytes(4, "big"), expect=wipe270.to_bytes(4, "big"),
+              why="the black cover: 12 cycles a tile (console)")
+    dark = rom.place_code(f"""
+    tst.b 0x{PLUS_OFF:X}
+    bne.w 9f
+    movem.l %d0-%d1/%a0,-(%sp)
+    move.w %sr,-(%sp)
+    ori.w #0x0700,%sr                   | interrupts off
+    bsr.s gap                           | the gap after this picture:
+    jsr 0x{cover:X}                     |   the black cover,
+    lea 0x{0x400000 + 16 * 32:X},%a0
+    moveq #47,%d1
+    bsr.s blank                         |   palettes 16-63 black
+    move.w (%sp),%sr                    | (the vblank's interrupt, late)
+    ori.w #0x0700,%sr
+1:  move.w 0x3C0006,%d0                 | the next picture...
+    lsr.w #7,%d0
+    cmpi.w #0x110,%d0
+    blo.s 1b
+    cmpi.w #0x1F0,%d0
+    bhs.s 1b
+    bsr.s gap                           | ...and the gap after it: palettes 64-253 black
+    move.w #189,%d1
+    bsr.s blank
+    move.w (%sp)+,%sr
+    movem.l (%sp)+,%d0-%d1/%a0
+    jmp 0xC004C8                        | then the system ROM's clear (as black_first ends), and the rest, behind black
+gap:
+    move.w 0x3C0006,%d0
+    lsr.w #7,%d0
+    cmpi.w #0x1F0,%d0
+    blo.s gap
+    rts
+blank:                                  | d1 + 1 palettes from a0
+    moveq #0,%d0
+2:  move.l %d0,(%a0)+
+    move.l %d0,(%a0)+
+    move.l %d0,(%a0)+
+    move.l %d0,(%a0)+
+    move.l %d0,(%a0)+
+    move.l %d0,(%a0)+
+    move.l %d0,(%a0)+
+    move.l %d0,(%a0)+
+    dbf %d1,2b
+    rts
+9:  jmp 0x{first:X}
+""", why="a zap: the black cover and black colours, in two gaps, before the clearing")
+    for s in MISS_CLEARS:
+        rom.write(s, jsr(dark), expect=jsr(first), why="a miss: sprites off and cover in the gap")
+
+    # The vblank's colour upload (0x1FF0, through patch 120's check) wrote the miss's blanking of palettes 16-253
+    # (0x9AD6: 3808 colours, ~52 lines) from line -16 to 36 - colour writes while the picture is drawn: static. With
+    # the Plus on, an upload stops before the picture (line 14) and the rest goes in the next vblank, first.
+    LEFT = 0x10E380                     # (spare RAM) the rest: a count of entries, then (offset, palettes - 1) each
+    LEFT_MAX = 31
+    p120 = int.from_bytes(rom.data[0x1FE8 + 2:0x1FE8 + 6], "big")      # 0x1FE8: jmp patch 120's check
+    assert rom.data[0x1FE8:0x1FE8 + 2] == bytes.fromhex("4EF9")
+    up = rom.place_code(f"""
+    tst.b 0x{PLUS_OFF:X}
+    bne.w 99f
+    move.w 0x3C0006,%d7                 | patch 120's checks: not if the vblank came late, into the picture,
+    lsr.w #7,%d7
+    cmpi.w #0x110,%d7
+    blo.s 0f
+    cmpi.w #0x1F0,%d7
+    blo.w 98f
+0:  tst.w 0x10807A                      | nor while the game holds its colours (a5 + 122)
+    bne.w 98f
+    movem.l %d0/%d4-%d7/%a0-%a4,-(%sp)
+    lea 0x400000,%a3
+    lea 0x102AEC,%a0                    | the game's colour buffer (a5 - 21780), laid out as palette RAM
+    move.w 0x{LEFT:X},%d7               | last time's rest first
+    beq.s 3f
+    lea 0x{LEFT + 2:X},%a2
+    clr.w 0x{LEFT:X}
+    subq.w #1,%d7
+    bsr.s run
+    bcc.s 3f
+    bsr.s keep                          | stopped again: the rest kept, the game's list waits
+    bra.s 9f
+3:  move.w 0x102AEA,%d7                 | then the game's list (a5 - 21782: its length in bytes)
+    beq.s 9f
+    clr.w 0x102AEA
+    lea 0x1029EA,%a2                    | (a5 - 22038)
+    lsr.w #2,%d7
+    subq.w #1,%d7
+    bsr.s run
+    bcc.s 9f
+    bsr.s keep
+9:  movem.l (%sp)+,%d0/%d4-%d7/%a0-%a4
+98: rts
+99: jmp 0x{p120:X}
+
+| run: a2 = entries (offset, palettes - 1), d7 = entries - 1. A palette at a time while the TV is outside the
+| picture. Carry set if it stopped: d0 / d6 = the entry's rest, a2 / d7 = the entries after it.
+run:
+1:  move.w (%a2)+,%d0
+    move.w (%a2)+,%d6
+2:  move.w 0x3C0006,%d5
+    lsr.w #7,%d5
+    cmpi.w #0x10E,%d5
+    blo.s 3f
+    cmpi.w #0x1F0,%d5
+    blo.s 8f
+3:  lea (%a0,%d0.w),%a1
+    lea (%a3,%d0.w),%a4
+    move.l (%a1)+,(%a4)+
+    move.l (%a1)+,(%a4)+
+    move.l (%a1)+,(%a4)+
+    move.l (%a1)+,(%a4)+
+    move.l (%a1)+,(%a4)+
+    move.l (%a1)+,(%a4)+
+    move.l (%a1)+,(%a4)+
+    move.l (%a1)+,(%a4)+
+    addi.w #32,%d0
+    dbf %d6,2b
+    dbf %d7,1b
+    andi #0xFE,%ccr                     | done
+    rts
+8:  ori #1,%ccr
+    rts
+
+| keep: the stopped entry's rest and the entries after it into LEFT (from its start - entries are read before
+| they're overwritten, as LEFT's own rest only moves down)
+keep:
+    lea 0x{LEFT + 2:X},%a1
+    moveq #0,%d5
+1:  cmpi.w #{LEFT_MAX},%d5
+    bhs.s 2f                            | (no room: the rest dropped)
+    move.w %d0,(%a1)+
+    move.w %d6,(%a1)+
+    addq.w #1,%d5
+    subq.w #1,%d7
+    bmi.s 2f
+    move.w (%a2)+,%d0
+    move.w (%a2)+,%d6
+    bra.s 1b
+2:  move.w %d5,0x{LEFT:X}
+    rts
+""", why="the colour upload: what doesn't fit before the picture goes in the next vblank")
+    rom.write(0x1FE8 + 2, up.to_bytes(4, "big"), expect=p120.to_bytes(4, "big"),
+              why="the colour upload: split at the picture's start")
