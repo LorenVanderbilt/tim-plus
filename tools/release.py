@@ -234,7 +234,10 @@ def packages(version, private=False):
             ["The game doesn't appear: check the .json file is in Assets/ng/Mazamars312.NeoGeo/ and the game's"
              " files in Assets/ng/common/%s/." % POCKET_FOLDER,
              "INSERT COIN on the title: the core is in MVS mode - it plays as an arcade game there. Set MVS/AES to"
-             " AES under Core Settings for the home console version."]),
+             " AES under Core Settings for the home console version.",
+             "Small pops in the sound (the start-up logo's jingle, the title's thunder): the core does this with the"
+             " original Irritating Maze too (the game plays cleanly in MAME). Not something"
+             " the Plus can fix."]),
     ]
 
 

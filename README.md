@@ -84,6 +84,9 @@ to. That setting starts on an MVS BIOS, so for the home console version set it t
 modes), RetroArch FinalBurn Neo on a Retroid Pocket, and MAME on macOS. MiSTer should work but is untested -
 reports welcome.
 
+**Analogue Pocket:** small pops in the sound (the start-up logo's jingle, the title's thunder) come from the Pocket's Neo
+Geo core - it does the same with the original Irritating Maze, and the game plays cleanly in MAME.
+
 ## Building from source
 
 You need Python 3, [ngdevkit](https://github.com/dciabrin/ngdevkit)'s `m68k-neogeo-elf` toolchain, and MAME.

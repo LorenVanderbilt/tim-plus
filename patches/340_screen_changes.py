@@ -787,3 +787,96 @@ table:
     hits = [i for i in range(0x0F1000, 0x100000) if rom.data[i:i + len(old_opt)] == old_opt]
     assert len(hits) == 1, hits
     rom.write(hits[0], new_opt, expect=old_opt, why="the title menu: OPTIONS a column right")
+
+    # The smaller rod's hands (the user's touch-ups, 2026-12-10): the outline hand C shows in play (pictures
+    # 0x51DD0-0x51DE0) and the shocked hands before a miss (0x51E40-0x51E50) - their lines stopped short of the 80%
+    # ball. art/rod/hand_hold.png / hand_shock.png: 56 x 56 from 16 px up and left of the ball's 24 x 24 corner, the
+    # hands with the 80% ball; white = a line, magenta = nothing. Every ball frame of the pose gets the same lines
+    # (the ball itself stays patch 100's). With the Plus on, at the smaller rod's levels.
+    from png_tiles import read_rgba as _rgba
+    POSES = {"hand_hold": [0x51DD0, 0x51DD4, 0x51DD8, 0x51DDC, 0x51DE0],
+             "hand_shock": [0x51E40, 0x51E44, 0x51E48, 0x51E4C, 0x51E50]}
+    WHITE = {0: 11, 5: 1}               # the outline's white per palette offset (224: 11, 229: 1)
+    import importlib.util as _ilu
+    _spec = _ilu.spec_from_file_location("_p100", _os.path.join(_os.path.dirname(_os.path.abspath(__file__)),
+                                                                "100_rod_size.py"))
+    p100 = _ilu.module_from_spec(_spec)
+    _spec.loader.exec_module(p100)
+    # (rom.sprite_tile reads the original C ROM: patch 100's pictures, found as it found them)
+    ball_px = [[row[:24] for row in p100.Picture(rom, e).px[:24]] for e in p100.BALL_ENTRIES]
+    small80 = [_read(_os.path.join(_art, "ball_80_%d.png" % n), rpal) for n in range(5)]
+    hand_lists = []                     # (entry, list bytes)
+    for name, entries in POSES.items():
+        edit = [[rgb for rgb, a in row] for row in _rgba(_os.path.join(_art, name + ".png"))]
+        assert len(edit) == 56 and all(len(row) == 56 for row in edit), name
+        for entry in entries:
+            pic = p100.Picture(rom, entry)
+            n, bx, by = pic.find(ball_px)
+            px = [row[:] for row in pic.px]
+            for j in range(24):
+                for i in range(24):
+                    if ball_px[n][j][i]:
+                        px[by + j][bx + i] = 0
+            inball = set()
+            for j in range(32):
+                for i in range(32):
+                    if small80[n][j][i]:
+                        inball.add((by + j, bx + i))
+                        if not px[by + j][bx + i]:
+                            px[by + j][bx + i] = small80[n][j][i]
+            poff = {}
+            for k, (p, t) in enumerate(pic.tiles):
+                c, r = divmod(k, pic.rows)
+                for y in range(16):
+                    for x in range(16):
+                        poff[(16 * r + y, 16 * c + x)] = p
+            for y in range(56):
+                for x in range(56):
+                    q = (by - 16 + y, bx - 16 + x)
+                    if q in inball:
+                        continue
+                    c = tuple(edit[y][x])
+                    if c == (255, 255, 255):
+                        px[q[0]][q[1]] = WHITE[poff[q]]
+                    elif c == (255, 0, 255):
+                        px[q[0]][q[1]] = 0
+            new = bytearray(rom.data[pic.at:pic.at + pic.size])
+            for k, (p, t) in enumerate(pic.tiles):
+                c, r = divmod(k, pic.rows)
+                block = [row[16 * c:16 * c + 16] for row in px[16 * r:16 * r + 16]]
+                if block == [row[16 * c:16 * c + 16] for row in pic.px[16 * r:16 * r + 16]]:
+                    continue
+                t2 = rom.add_sprite_tile(block, why="the smaller rod's hands (%s)" % name, share=True)
+                at = 2 + 2 * k if pic.fmt == 1 else 3 * k + 1
+                new[at:at + 2] = t2.to_bytes(2, "big")
+            hand_lists.append((entry, bytes(new)))
+    prev_hands = rom.u32(0x2D0C + 2)
+    hands = rom.place_code(f"""
+    tst.b 0x{PLUS_OFF:X}
+    bne.s 9f
+    move.w 0x10800A,%d1                 | the smaller rod's levels (patch 100's table)
+    andi.w #7,%d1
+    move.b small(%pc,%d1.w),%d1
+    beq.s 9f
+    move.l %a0,-(%sp)
+    lea pairs(%pc),%a0
+1:  cmpa.l (%a0)+,%a1
+    beq.s 2f
+    addq.l #4,%a0
+    tst.l (%a0)
+    bne.s 1b
+    movea.l (%sp)+,%a0
+    bra.s 9f
+2:  movea.l (%a0),%a1
+    movea.l (%sp)+,%a0
+    rts
+9:  jmp 0x{prev_hands:X}
+small: .byte 1, 1, 1, 0, 0, 0, 0, 0
+    .even
+pairs:
+{chr(10).join("    .long 0x%X, hl_%d" % (e, k) for k, (e, _) in enumerate(hand_lists))}
+    .long 0
+{chr(10).join("hl_%d: .byte %s%s    .even" % (k, ", ".join("0x%02X" % b for b in l), chr(10)) for k, (_, l) in enumerate(hand_lists))}
+""", why="the smaller rod's hands: the user's touch-ups")
+    rom.write(0x2D0C + 2, hands.to_bytes(4, "big"), expect=prev_hands.to_bytes(4, "big"),
+              why="sprite builder: the smaller rod's touched-up hands")
