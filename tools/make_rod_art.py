@@ -16,6 +16,7 @@ ENTRIES = [0x51E54, 0x51E58, 0x51E5C, 0x51E60, 0x51E64]
 PAL = [0x0000, 0x0000, 0x3211, 0x7222, 0x5343, 0x7444, 0x1554, 0x7555, 0x3666, 0x7AAA, 0x5CCC, 0x7FFF, 0x0D83,
        0x0532, 0x0888, 0x397E]
 SIZES = (80,)
+SHRINK = (23, 22, 21, 20)            # px: the shrink from the full ball to the 80% one (patch 340)
 
 
 def frame_pixels(rom, entry):
@@ -58,6 +59,20 @@ def main():
                     if a > 110:
                         out[oy + y][ox + x] = min(used, key=lambda i: sum((p - q) ** 2 for p, q in zip(pal[i], (r, g, b))))
             write_indexed(os.path.join(OUT, "ball_%d_%d.png" % (size, n)), out, pal)
+        for size in SHRINK:                     # the shrink after the countdown (patch 340): 23-20 px, each
+            sm = img.resize((size, size), Image.LANCZOS)      # placed (24 - its size) // 2 in from the full ball's
+            keep = [[sm.getpixel((x, y))[3] > 110 for x in range(size)] for y in range(size)]   # corner, as the
+            ys2 = [y for y in range(size) if any(keep[y])]                                       # small rod sits
+            xs2 = [x for x in range(size) if any(keep[y][x] for y in range(size))]
+            w, h = xs2[-1] + 1 - xs2[0], ys2[-1] + 1 - ys2[0]
+            ox, oy = x0 + (24 - w) // 2 - xs2[0], y0 + (24 - h) // 2 - ys2[0]
+            out = [[0] * 32 for _ in range(32)]
+            for y in ys2:
+                for x in xs2:
+                    if keep[y][x]:
+                        r, g, b, a = sm.getpixel((x, y))
+                        out[oy + y][ox + x] = min(used, key=lambda i: sum((p - q) ** 2 for p, q in zip(pal[i], (r, g, b))))
+            write_indexed(os.path.join(OUT, "ball_px%d_%d.png" % (size, n)), out, pal)
         print("frame %d: ball %dx%d at %d,%d" % (n, x1 - x0, y1 - y0, x0, y0))
 
 

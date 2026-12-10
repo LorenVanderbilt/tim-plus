@@ -565,3 +565,225 @@ keep:
 """, why="the colour upload: what doesn't fit before the picture goes in the next vblank")
     rom.write(0x1FE8 + 2, up.to_bytes(4, "big"), expect=p120.to_bytes(4, "big"),
               why="the colour upload: split at the picture's start")
+
+    # Patch 270's sprites_off (every sprite's height 0 before the system ROM's clear) wrote a height every 8 CPU
+    # cycles - under the 12 the video chip needs: real hardware drops some, and those sprites stay up through the
+    # clear (the same fault as its black cover, above). With the Plus on, the same a height every 12 cycles - for
+    # its two ways in (its entries +20 sprites_off, +32 black_first) and the title's set-up (0x156F0).
+    base270 = entry - 32
+    def bra_target(at):
+        assert rom.data[at:at + 2] == bytes.fromhex("6000")
+        return at + 2 + int.from_bytes(rom.data[at + 2:at + 4], "big", signed=True)
+    assert bra_target(base270 + 20) == sprites_off and bra_target(base270 + 32) == sprites_off - 16
+    heights = rom.place_code(f"""
+black_first:                            | +0: the black cover, then the heights
+    tst.b 0x{PLUS_OFF:X}
+    bne.w 9f
+    jsr 0x{wipe:X}                      | (12 cycles a tile too)
+sprites_off:                            | +16
+    tst.b 0x{PLUS_OFF:X}
+    bne.w 9f
+    move.l %a0,-(%sp)
+    move.w %d0,-(%sp)
+    lea 0x3C0002,%a0
+    move.w #0x8200,-2(%a0)              | every height 0, 12 cycles a write
+    move.w #1,2(%a0)
+    moveq #0,%d0
+    .rept 512
+    move.w %d0,(%a0)
+    nop
+    .endr
+    move.w (%sp)+,%d0
+    movea.l (%sp)+,%a0
+9:  jmp 0xC004C8
+""", why="sprite heights off: 12 cycles a write")
+    assert rom.data[heights + 16:heights + 18] == bytes.fromhex("4A39")
+    for at, to in ((base270 + 20, heights + 16), (base270 + 32, heights)):
+        old = bra_target(at)
+        rom.write(at + 2, (to - at - 2).to_bytes(2, "big", signed=True), expect=rom.data[at + 2:at + 4],
+                  why="patch 270's sprite heights: 12 cycles a write (console)")
+    rom.write(0x156F0, jsr(heights + 16), expect=jsr(sprites_off), why="the title's set-up: heights at 12 cycles")
+
+    # Back to the course select after a course (0x9D76: course step 20), the screen change's fade ends on an empty,
+    # black screen; then the select's first state (0x835E) cleared the fix layer and its wallpaper popped up at once,
+    # only for its curtain to close over it (state 4) and open again (state 8): two transitions in a row (the user,
+    # the Pocket, 2026-12-09). With the Plus on, coming from a course, that first state puts the black cover up
+    # instead of clearing it: the curtain closes over black, unseen, and only its opening shows. (From the character
+    # select the wallpaper is already up, and the close / open stays as it was.)
+    FROM_COURSE = 0x10ED0C              # (spare RAM) set at a course's end, cleared by the select's first state
+    mark = rom.place_code(f"""
+    move.w #20,0x10806C                 | as the original (course step 20)
+    st 0x{FROM_COURSE:X}
+    rts
+""", why="a course's end: going back to the course select")
+    rom.write(0x9D76, jsr(mark), expect=bytes.fromhex("3B7C0014006C"), why="a course's end: marked for the select")
+    sel0 = rom.place_code(f"""
+    tst.b 0x{PLUS_OFF:X}
+    bne.s 9f
+    tst.b 0x{FROM_COURSE:X}
+    beq.s 9f
+    clr.b 0x{FROM_COURSE:X}
+    jmp 0x{wipe:X}                      | the black cover (the select then sets 0x38(a5) itself)
+9:  clr.b 0x{FROM_COURSE:X}
+    jmp 0xC004C2                        | as the original: the fix layer cleared
+""", why="the course select's first state: black after a course")
+    rom.write(0x835E, jsr(sel0), expect=jsr(0xC004C2), why="the course select after a course: one opening (console)")
+
+    # A course's end (0xAC26) shows the 1UP screen (an extra try, with COURSE BONUS on) after the novice and expert
+    # courses (the professional one: after its bit 3 in 0x108092). In 2P CHALLENGE tries don't count: it came up
+    # in the middle of a 2P game (the user, 2026-12-10). With 2P on (patch 250's TWO_P), it's skipped as after the
+    # practice course (0xAC70).
+    TWO_P = 0x10EC28                    # patch 250's: 0 = off
+    no_1up = rom.place_code(f"""
+    tst.b 0x{TWO_P:X}
+    bne.s 1f
+    tst.w 0x108086                      | as the original: the practice course gets none
+    beq.s 1f
+    jmp 0xAC2E
+1:  jmp 0xAC70
+""", why="2P: no 1UP screen")
+    rom.write(0xAC26, bytes.fromhex("4EF9") + no_1up.to_bytes(4, "big") + bytes.fromhex("4E71"),
+              expect=bytes.fromhex("4A6D008667000044"), why="a course's end: no 1UP in 2P")
+
+    # The smaller rod (patch 100, the lower difficulties): the countdown's hands hold the full-size ball, and the rod
+    # that takes over when they go is the 80% one - a jump in one frame. With the Plus on, after the hands go (the
+    # white lines with them) the rod starts at full size and shrinks to the 80% one over SHRINK_FRAMES frames, through
+    # drawn sizes (art/rod/ball_px23-20_N.png, tools/make_rod_art.py: each kept centred as the 80% one sits). Only
+    # the ball alone (piece entries 0x51E54-0x51E64, the rod's look while it blinks before play) - any other picture
+    # goes on as patch 100 has it. (The user's pick, 2026-12-10, mock-up rod_shrink5.)
+    SHRINK_FRAMES = 30                  # how long the shrink takes (60 = a second)
+    import os as _os
+    from png_tiles import read_indices as _read, neo_to_rgb as _rgb
+    _art = _os.path.join(_os.path.dirname(_os.path.abspath(__file__)), "..", "art", "rod")
+    ROD_PAL = [0x0000, 0x0000, 0x3211, 0x7222, 0x5343, 0x7444, 0x1554, 0x7555, 0x3666, 0x7AAA, 0x5CCC, 0x7FFF,
+               0x0D83, 0x0532, 0x0888, 0x397E]   # palette 224 (as patch 100)
+    rpal = [_rgb(w) for w in ROD_PAL]
+    rpal[0] = (255, 0, 255)
+    BALL_ALONE = [0x51E54, 0x51E58, 0x51E5C, 0x51E60, 0x51E64]
+    SIZES = [24, 23, 22, 21, 20, 19]    # 24: the original's own list, 19: patch 100's
+    lists = []                          # per size 23-20, per frame: the list's bytes
+    orig_lists = []
+    for e in BALL_ALONE:
+        v = rom.u32(e)
+        assert v >> 29 == 1 and ((v >> 24) & 31) == 1 and ((v >> 20) & 15) == 1, "0x%X: not a 2 x 2 list" % e
+        orig_lists.append(e + (v & 0xFFFFF))
+    for size in SIZES[1:-1]:
+        for n, at in enumerate(orig_lists):
+            px = _read(_os.path.join(_art, "ball_px%d_%d.png" % (size, n)), rpal)
+            new = bytearray(rom.data[at:at + 10])
+            for k in range(4):
+                c, r = divmod(k, 2)
+                block = [row[16 * c:16 * c + 16] for row in px[16 * r:16 * r + 16]]
+                t = rom.add_sprite_tile(block, why="rod shrink %d px" % size, share=True)
+                new[2 + 2 * k:4 + 2 * k] = t.to_bytes(2, "big")
+            lists.append(bytes(new))
+    steps = [min(5, round(5 * (t + 1) / SHRINK_FRAMES)) for t in range(SHRINK_FRAMES)]   # size index per frame
+    ROD_T = 0x10ED0E                    # (spare RAM) 0 = waiting for the hands, 0x80 = hands seen, 1-N shrinking,
+    OBJ5 = 0x100000 + 5 * 128           #   0xFF done. Object 5: the countdown's hands
+    prev_vbl = rom.u32(0x1292 + 2)
+    assert rom.data[0x1292:0x1294] == bytes.fromhex("4EB9")
+    prev_piece = rom.u32(0x2D0C + 2)    # patch 100's piece_list (it goes on to patch 050's)
+    assert rom.data[0x2D0C:0x2D0E] == bytes.fromhex("4EB9")
+    # The fixed half's free space from FREE_START (0x0F1000) is used up here: new code goes on in the next unused
+    # run, 0x0E938C-0x0EEFFF (23 KB; patch 100 keeps its rod boxes at 0x0E9400, 18 bytes).
+    assert rom.next_free > 0x0F1000 and all(b == 0xFF for b in rom.orig[0x0E9420:0x0EF000])
+    rom.next_free = 0x0E9420
+    shrink = rom.place_code(f"""
+    bra.w vbl                           | +0 the vblank chain (0x1292): the shrink's clock
+    bra.w piece                         | +4 the sprite builder's piece list (0x2D0C)
+vbl:
+    tst.b 0x{PLUS_OFF:X}
+    bne.s 9f
+    cmpi.w #32,0x10806C                 | the countdown
+    beq.s 1f
+    clr.b 0x{ROD_T:X}                   | (any other step: ready for the next)
+    bra.s 9f
+1:  move.b 0x{ROD_T:X},%d0
+    bne.s 2f
+    cmpi.w #0xFFFF,0x{OBJ5 + 2:X}       | the hands up: seen
+    beq.s 9f
+    move.b #0x80,0x{ROD_T:X}
+    bra.s 9f
+2:  cmpi.b #0x80,%d0
+    bne.s 3f
+    cmpi.w #0xFFFF,0x{OBJ5 + 2:X}       | the hands gone: the shrink starts
+    bne.s 9f
+    move.b #1,0x{ROD_T:X}
+    bra.s 9f
+3:  cmpi.b #{SHRINK_FRAMES},%d0
+    bhs.s 4f
+    addq.b #1,0x{ROD_T:X}
+    bra.s 9f
+4:  st 0x{ROD_T:X}
+9:  jmp 0x{prev_vbl:X}
+
+piece:                                  | a1 = a piece entry -> its list (d0 is the builder's: kept)
+    tst.b 0x{PLUS_OFF:X}
+    bne.s 9f
+    cmpa.l #0x{BALL_ALONE[0]:X},%a1
+    bcs.s 9f
+    cmpa.l #0x{BALL_ALONE[-1]:X},%a1
+    bhi.s 9f
+    move.w 0x10800A,%d1                 | the smaller rod's levels (patch 100's table)
+    andi.w #7,%d1
+    move.b small(%pc,%d1.w),%d1
+    beq.s 9f
+    moveq #0,%d1
+    move.b 0x{ROD_T:X},%d1
+    beq.s 9f
+    cmpi.b #{SHRINK_FRAMES},%d1
+    bhi.s 9f
+    move.b steps-1(%pc,%d1.w),%d1       | the size: 0 = the full ball, 5 = the 80% one
+    cmpi.b #5,%d1
+    beq.s 9f
+    move.l %a1,%d2                      | the frame: (entry - first) / 4
+    subi.l #0x{BALL_ALONE[0]:X},%d2
+    lsr.w #2,%d2
+    mulu.w #5,%d1
+    add.w %d2,%d1
+    add.w %d1,%d1
+    add.w %d1,%d1
+    movea.l table(%pc,%d1.w),%a1
+    rts
+9:  jmp 0x{prev_piece:X}
+small: .byte {", ".join(str(s) for s in [1, 1, 1, 0, 0, 0, 0, 0])}
+steps: .byte {", ".join(str(s) for s in steps)}
+    .even
+table:
+{chr(10).join("    .long 0x%X" % a for a in orig_lists)}
+{chr(10).join("    .long list_%d" % k for k in range(len(lists)))}
+{chr(10).join("list_%d: .byte %s" % (k, ", ".join("0x%02X" % b for b in l)) for k, l in enumerate(lists))}
+""", why="the smaller rod: a shrink after the countdown's hands")
+    # The rod's look each frame (0x18A4A) blinks it before play (bit 1 of +11 from 0x10A883's bit 0) and goes on
+    # to patch 100's boxes (jmp at 0x18AAC): during the shrink it's shown every frame instead.
+    boxes100 = rom.u32(0x18AAC + 2)
+    assert rom.data[0x18AAC:0x18AAE] == bytes.fromhex("4EF9")
+    solid = rom.place_code(f"""
+    tst.b 0x{PLUS_OFF:X}
+    bne.s 9f
+    cmpi.b #0x80,0x{ROD_T:X}            | the hands just gone: the shrink starts on this frame
+    bne.s 1f
+    cmpi.w #0xFFFF,0x{OBJ5 + 2:X}
+    bne.s 9f
+    move.b #1,0x{ROD_T:X}
+1:  tst.b 0x{ROD_T:X}
+    beq.s 9f
+    cmpi.b #{SHRINK_FRAMES},0x{ROD_T:X}
+    bhi.s 9f
+    bclr #1,11(%a1)                     | shown (no blink) while it shrinks
+9:  jmp 0x{boxes100:X}
+""", why="the rod shrink: no blink while it shrinks")
+    rom.write(0x18AAC + 2, solid.to_bytes(4, "big"), expect=boxes100.to_bytes(4, "big"),
+              why="the rod's look: shown through its shrink")
+    rom.write(0x1292 + 2, (shrink).to_bytes(4, "big"), expect=prev_vbl.to_bytes(4, "big"),
+              why="vblank: the rod shrink's clock")
+    rom.write(0x2D0C + 2, (shrink + 4).to_bytes(4, "big"), expect=prev_piece.to_bytes(4, "big"),
+              why="sprite builder: the rod shrink's sizes")
+
+    # The title menu's OPTIONS (patch 020's line "     OPTIONS      ", 18 wide from column 11) sat half a letter
+    # left of the middle, ARCADE and 2P CHALLENGE on it (7 letters can't centre in 18): the user found it too far
+    # left (2026-12-10). A column to the right - half a letter right of the middle instead.
+    old_opt, new_opt = b"     OPTIONS      \0", b"      OPTIONS     \0"
+    hits = [i for i in range(0x0F1000, 0x100000) if rom.data[i:i + len(old_opt)] == old_opt]
+    assert len(hits) == 1, hits
+    rom.write(hits[0], new_opt, expect=old_opt, why="the title menu: OPTIONS a column right")
