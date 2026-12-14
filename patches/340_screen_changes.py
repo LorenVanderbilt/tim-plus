@@ -4377,3 +4377,56 @@ e_text: .word {W(e_text)}
               why="the GOAL! screen's wait over: a time trial's initials, then its results")
     rom.write(rini, bytes.fromhex("4EF9") + (ent + 4).to_bytes(4, "big"), expect=rom.data[rini:rini + 6],
               why="time trial results: the initials already entered on the GOAL! screen")
+
+    # --- The sound test: each music number's name on its row (the user, 2026-12-14: layout A, their names) ----------
+    # Patch 170's draw_sound draws MUSIC's number with "moveq #2,d4; move.w #vram(30, 8),d0; bsr.w draw_num" (d1 = the
+    # row's colour, d3 = the number from 1): a jsr in place of the first two draws the name first, in the small font
+    # (0xF00 + character - '0', space 0xF10), right up against the number (16 columns from 13, padded on the left).
+    # Where each plays: docs/code_map.md "Music". (The continue jingle and the other "play a tune" sounds stay
+    # SOUND EFFECTs: the user, 2026-12-14.)
+    MUSIC_NAMES = ["TITLE", "RANK", "SELECT", "TOUR", "PRACTICE", "NOVICE", "EXPERT", "PROFESSIONAL",
+                   "PRO LAST STRETCH", "HURRY UP", "GOAL", "PRO GOAL", "MISS", "GAME OVER", "STAFF ROLL",
+                   "PRO PENULTIMATE", "THE END"]
+    NAME_W = 16
+    assert len(MUSIC_NAMES) == len(load_patch("020_menus.py").MUSIC_LIST)
+    assert all(len(n) <= NAME_W for n in MUSIC_NAMES)
+    num_vram = fix_vram(30, 8)
+    site = find_once(rom, bytes.fromhex("7802303C") + num_vram.to_bytes(2, "big"), "the sound test's MUSIC number")
+    names_blob = "".join(n.rjust(NAME_W) for n in MUSIC_NAMES)
+    mname = rom.place_code(f"""
+    movem.l %d2-%d3/%a0-%a1,-(%sp)
+    subq.w #1,%d3                       | d3 = the number from 1: its name
+    mulu #{NAME_W},%d3
+    lea m_names(%pc),%a1
+    adda.w %d3,%a1
+    lea 0x3C0000,%a0
+    move.w #32,4(%a0)
+    move.w #0x{fix_vram(30 - NAME_W - 1, 8):X},(%a0)
+    nop
+    nop
+    moveq #{NAME_W - 1},%d2
+1:  moveq #0,%d3
+    move.b (%a1)+,%d3
+    cmpi.b #0x20,%d3
+    bne.s 2f
+    move.w #0x0F10,2(%a0)
+    bra.s 3f
+2:  add.w %d1,%d3
+    addi.w #0xF00-0x30,%d3
+    move.w %d3,2(%a0)
+3:  dbf %d2,1b
+    movem.l (%sp)+,%d2-%d3/%a0-%a1
+    moveq #2,%d4                        | (the instructions replaced)
+    move.w #0x{num_vram:X},%d0
+    rts
+m_names: .ascii "{names_blob}"
+    .even
+""", why="the sound test: the music's names")
+    rom.write(site, jsr(mname), expect=bytes.fromhex("7802303C") + num_vram.to_bytes(2, "big"),
+              why="the sound test: MUSIC's name beside its number")
+
+    # --- The sound test: SOUND EFFECT's number in 2 digits (the user, 2026-12-14: only 38 of them, no leading 0) ----
+    sfx_old = bytes.fromhex("7803303C") + fix_vram(29, 10).to_bytes(2, "big")
+    sfx_at = find_once(rom, sfx_old, "the sound test's SOUND EFFECT number")
+    rom.write(sfx_at, bytes.fromhex("7802303C") + fix_vram(30, 10).to_bytes(2, "big"), expect=sfx_old,
+              why="the sound test: SOUND EFFECT's number in 2 digits, as the others")
