@@ -4053,3 +4053,327 @@ tt_list:
               why="course tour: no rules ticker on practice in a time trial")
     rom.write(0xC4A0 + 2, (tt_tour + 4).to_bytes(4, "big"), expect=prev_skip.to_bytes(4, "big"),
               why="course tour: practice's tour can be skipped from the start in a time trial")
+
+    # --- TIME TRIAL: a new record's initials on the GOAL! screen (the user, 2026-12-14: layout C) --------------------
+    # When the GOAL! screen's wait ends (step 44's stage -6, 0xA18C - where the arcade's course table follows), a time
+    # trial goes straight to its results; after a new record it first asks for the initials over the GOAL! screen:
+    # NEW RECORD in the big orange font at the top, the three letters under it, the game's own letter strip (its
+    # table 0xAB6C, as 0xAB1C draws it) mid-screen above the GOAL! logo, with the box and arrows of the game's entry
+    # (sprites 310-315 there, copied here as 300-305 in palette 223, blank on this screen), and a countdown. Joystick
+    # left / right turns the strip a letter a press (the BIOS's repeat byte 0x10FD98), A or Start picks (the strip's
+    # BS takes the last letter back, as B does; END finishes), as the game's entry (0xA7A8). After 3 letters the strip
+    # holds BS / END only. Time up: the letters so far (none: SNK, as the game).
+    # The results then come without their NEW RECORD line (the user, 2026-12-14: entered here already).
+    E_ROW = 14                          # the letter strip's top fix row (the GOAL! logo starts near row 18)
+    E_SECS = 40                         # the time limit, seconds
+    E_PAUSE = 40                        # frames the finished initials stay up before the results
+    E_SPR = 300                         # the box and arrows' sprites (6)
+    E_PAL = 223                         # their palette (blank on the GOAL! screen)
+    NEWR_C, NEWR_R = 11, 4              # NEW RECORD
+    SLOT_C, SLOT_R = 17, 7              # the 3 letters (3 columns apart), their underlines on SLOT_R + 2
+    CLK_C = 30                          # the countdown's 2 digits, on the letters' rows
+    dy = 8 * (E_ROW - 24)               # (the game's strip: row 24, its box at y 168, arrows at 183)
+
+    def scb3(y, sticky, h):
+        return (((496 - y) & 0x1FF) << 7) | (sticky << 6) | h
+    ea = E_PAL << 8
+    sprs = [  # (tile words, scb3, x) - as the game's entry, moved up
+        ([0x744F, 0x7450], scb3(183 + dy, 0, 2), 112), ([0x7451, 0x7452], scb3(0, 1, 0), 0),
+        ([0x70C2, 0x7453], scb3(183 + dy, 0, 2), 176), ([0x7454, 0x7455], scb3(0, 1, 0), 0),
+        ([0x70C1, 0x70C1], scb3(168 + dy, 0, 2), 144), ([0x70C1, 0x70C1], scb3(0, 1, 0), 0)]   # (the box's right half: mirrored)
+    spr_tab = []                        # [VRAM, word] pairs, 0 at the end
+    for i, (tiles, s3, x) in enumerate(sprs):
+        n = E_SPR + i
+        spr_tab += [n * 64, tiles[0], n * 64 + 1, ea | (1 if i == 5 else 0), n * 64 + 2, tiles[1], n * 64 + 3, ea | (2 if i >= 4 else 0) | (1 if i == 5 else 0),
+                    0x8000 + n, 0x0FFF, 0x8200 + n, s3, 0x8400 + n, x << 7]
+    spr_tab.append(0)
+    cells = {}
+    head_cells(cells, NEWR_C, NEWR_R, "NEW")
+    head_cells(cells, NEWR_C + 8, NEWR_R, "RECORD")
+    for k in range(3):
+        cells[(SLOT_C + 3 * k, SLOT_R + 2)] = 0x94F8
+        cells[(SLOT_C + 3 * k + 1, SLOT_R + 2)] = 0x94F9
+    e_text = runs(cells)
+    rini = rom.data.find(bytes.fromhex("43F9") + LAST_INI.to_bytes(4, "big") + bytes.fromhex("0C110041"), res)
+    rdraw = rom.data.find(bytes.fromhex("7602700010313000"), rini)
+    assert res < rini < rdraw < rini + 0x100, "TT entry: r_initials / r_ini_draw"
+    ent = rom.place_code(f"""
+    bra.w e_goal                        | +0 0xA18C: the GOAL! screen's wait over
+    lea 0x{LAST_INI:X},%a1              | +4 the results' r_initials: the letters shown only
+    moveq #3,%d5
+    moveq #0,%d6
+    jmp 0x{rdraw:X}
+e_goal:
+    tst.b 0x{0x10FD82:X}
+    bne.w 9f
+    cmpi.b #1,0x{TT_RAM:X}
+    bne.w 9f
+    addq.l #4,%sp                       | a time trial: out of the goal's step, as at 0x9CD4
+    clr.w 0x10A898
+    tst.b 0x{TT_NEW:X}
+    beq.w 1f
+    bsr.w e_entry
+    clr.b 0x{TT_NEW:X}                  | (the results: no NEW RECORD line - entered here)
+1:  jmp 0x{res:X}                       | the results (as the goal's: TRY AGAIN / EXIT)
+9:  lea -0x8000(%a5),%a0                | (the instructions replaced)
+    move.w 0x289C(%a5),%d0
+    rts
+
+e_entry:
+    movem.l %d0-%d7/%a0-%a6,-(%sp)
+    subq.l #4,%sp                       | the letters (a3)
+    movea.l %sp,%a3
+    move.l #0x20202020,(%a3)
+    bsr.w e_vwait
+    lea 0x{0x400000 + 32 * E_PAL:X},%a0 | the box's colours, at the vblank's start
+    move.w #0x0000,(%a0)+
+    move.w #0x7FFF,(%a0)+
+    move.w #0x0999,(%a0)+
+    lea 0x3C0000,%a0
+    move.w #1,4(%a0)
+    lea e_spr(%pc),%a2                  | the box and arrows
+2:  move.w (%a2)+,%d0
+    beq.w 3f
+    move.w %d0,(%a0)
+    nop
+    move.w (%a2)+,2(%a0)
+    bra.w 2b
+3:  lea e_text(%pc),%a2                 | NEW RECORD, the underlines
+    bsr.w e_runs
+    moveq #0,%d4                        | d4 = the strip's letter (0x2B = END)
+    moveq #0,%d5                        | d5 = letters entered
+    move.w #{E_SECS * 60},%d7           | d7 = frames left
+    bsr.w e_strip
+    bsr.w e_start                       | (Start held from before: not a press)
+
+e_loop:
+    bsr.w e_clock
+    bsr.w e_vwait
+    bsr.w e_snd_out
+    subq.w #1,%d7
+    beq.w e_done
+    moveq #1,%d1                        | one press, one letter (the BIOS's repeat byte: as the
+    btst #3,0x10FD98                    | arcade entry's, "Initials entry: one joystick press")
+    bne.s 1f
+    moveq #-1,%d1
+    btst #2,0x10FD98
+    beq.w 5f
+1:  cmpi.w #3,%d5
+    bcs.s 2f
+    move.w #0x55,%d0                    | 3 letters: BS / END only
+    sub.w %d4,%d0
+    move.w %d0,%d4
+    bra.s 4f
+2:  add.w %d1,%d4
+    bpl.s 3f
+    moveq #0x2B,%d4
+3:  cmpi.w #0x2B,%d4
+    ble.s 4f
+    moveq #0,%d4
+4:  bsr.w e_strip
+    moveq #0,%d0
+    bsr.w e_sound
+5:  bsr.w e_start
+    move.b %d0,%d3
+    move.b 0x10FD97,%d2
+    or.b 0x10FD9D,%d2
+    btst #5,%d2                         | B: back
+    bne.w e_back
+    btst #4,%d2                         | A or Start: this one
+    bne.s 6f
+    tst.b %d3
+    beq.w e_loop
+6:  lea 0xABA4,%a0                      | (the game's characters)
+    move.b (%a0,%d4.w),%d2
+    cmpi.b #0x62,%d2
+    beq.w e_back
+    cmpi.b #0x65,%d2
+    beq.w e_done
+    cmpi.w #3,%d5
+    beq.w e_loop
+    move.b %d2,(%a3,%d5.w)
+    bsr.w e_slot
+    addq.w #1,%d5
+    cmpi.w #3,%d5
+    bne.s 7f
+    moveq #0x2B,%d4
+    bsr.w e_strip
+7:  moveq #0,%d0
+    bsr.w e_sound
+    bra.w e_loop
+
+e_back:
+    tst.w %d5
+    beq.w e_loop
+    subq.w #1,%d5
+    move.b #0x20,(%a3,%d5.w)
+    moveq #0x20,%d2
+    bsr.w e_slot
+    moveq #0,%d0
+    bsr.w e_sound
+    bra.w e_loop
+
+e_done:
+    moveq #1,%d0
+    bsr.w e_sound
+    tst.w %d5                           | none: SNK
+    bne.s 1f
+    move.l #0x534E4B20,(%a3)
+    moveq #2,%d5
+0:  move.b (%a3,%d5.w),%d2
+    bsr.w e_slot
+    dbf %d5,0b
+1:  move.w 0x108086,%d0                 | into the record, and the next entry's
+    lsl.w #4,%d0
+    lea 0x{TTB + 10:X},%a0
+    lea 0x{LAST_INI:X},%a1
+    adda.w %d0,%a0
+    moveq #2,%d1
+2:  move.b (%a3,%d1.w),(%a0,%d1.w)
+    move.b (%a3,%d1.w),(%a1,%d1.w)
+    dbf %d1,2b
+    move.w #{E_PAUSE},%d7
+3:  bsr.w e_vwait
+    bsr.w e_snd_out
+    dbf %d7,3b
+    addq.l #4,%sp
+    movem.l (%sp)+,%d0-%d7/%a0-%a6
+    rts
+
+e_snd_out:                              | the sounds out to the Z80, as the vblank's 0x1364 / 0x13F6 (it
+    movem.l %d0-%d7/%a0-%a6,-(%sp)      | skips them while 0x10A87E is set, as on this screen: the sounds
+    lea 0x108000,%a5                    | waited and all came after)
+    jsr 0x137A
+    move.w #200,%d0                     | (a moment between, as the vblank's other work)
+0:  dbf %d0,0b
+    jsr 0x13F6
+    movem.l (%sp)+,%d0-%d7/%a0-%a6
+    rts
+
+e_slot:                                 | d5 = which, d2 = the letter (0x20 = none)
+    movem.l %d0-%d1,-(%sp)
+    move.w %d5,%d0
+    move.w %d0,%d1
+    add.w %d0,%d0
+    add.w %d1,%d0
+    addi.w #{SLOT_C},%d0
+    moveq #{SLOT_R},%d1
+    jsr 0x1803A
+    movem.l (%sp)+,%d0-%d1
+    rts
+
+e_sound:
+    movem.l %d0-%d7/%a0-%a6,-(%sp)
+    lea 0x108000,%a5
+    jsr 0x243C
+    movem.l (%sp)+,%d0-%d7/%a0-%a6
+    rts
+
+e_strip:                                | the game's strip (0xAB1C), at row {E_ROW}
+    lea 0xAB6C,%a1
+    adda.w %d4,%a1
+    lea 0x3C0002,%a0
+    move.w #0x{0x7000 + 32 + E_ROW:X},%d0
+    move.w #1,2(%a0)
+    move.w #0x9400,%d1
+    moveq #12,%d2
+1:  move.b (%a1)+,%d1
+    move.w %d0,-2(%a0)
+    move.w %d1,(%a0)
+    addi.w #0x10,%d1
+    move.w %d1,(%a0)
+    addi.w #0x20,%d0
+    move.w %d0,-2(%a0)
+    subi.w #0xF,%d1
+    move.w %d1,(%a0)
+    addi.w #0x10,%d1
+    move.w %d1,(%a0)
+    addi.w #0x40,%d0
+    dbf %d2,1b
+    rts
+
+e_clock:                                | the seconds left, 2 big digits
+    moveq #0,%d0
+    move.w %d7,%d0
+    addi.w #59,%d0
+    divu #60,%d0
+    ext.l %d0
+    divu #10,%d0
+    move.w #0x{0x7000 + 32 * CLK_C + SLOT_R:X},%d1
+    tst.w %d0
+    bne.s 0f
+    move.w %d1,%d3                      | (under 10: no leading 0)
+    lea 0x3C0000,%a0
+    move.w #1,4(%a0)
+    moveq #1,%d2
+4:  move.w %d3,(%a0)
+    nop
+    move.w #0x00FF,2(%a0)
+    move.w #0x00FF,2(%a0)
+    addi.w #0x20,%d3
+    dbf %d2,4b
+    bra.s 5f
+0:  bsr.s 1f
+5:  swap %d0
+    addi.w #0x40,%d1
+1:  move.w %d0,%d2                      | a digit d2: tiles 0x400 + (d & 7) * 2 + (d >> 3) * 0x20
+    andi.w #7,%d2
+    add.w %d2,%d2
+    btst #3,%d0
+    beq.s 2f
+    addi.w #0x20,%d2
+2:  addi.w #0x9400,%d2
+    lea 0x3C0000,%a0
+    move.w #1,4(%a0)
+    move.w %d1,(%a0)
+    nop
+    move.w %d2,2(%a0)
+    addi.w #0x10,%d2
+    move.w %d2,2(%a0)
+    subi.w #0xF,%d2
+    move.w %d1,%d3
+    addi.w #0x20,%d3
+    move.w %d3,(%a0)
+    nop
+    move.w %d2,2(%a0)
+    addi.w #0x10,%d2
+    move.w %d2,2(%a0)
+    rts
+
+e_runs:                                 | a2 = [VRAM, count - 1, words...] ... 0
+    lea 0x3C0000,%a0
+    move.w #32,4(%a0)
+1:  move.w (%a2)+,%d1
+    beq.s 3f
+    move.w %d1,(%a0)
+    nop
+    nop
+    move.w (%a2)+,%d2
+2:  move.w (%a2)+,2(%a0)
+    dbf %d2,2b
+    bra.s 1b
+3:  rts
+
+e_start:                                | d0 = Start newly pressed (as r_start)
+    move.b 0x380000,%d0
+    not.b %d0
+    andi.b #0x05,%d0
+    move.b 0x{RAM20 + 3:X},%d1
+    move.b %d0,0x{RAM20 + 3:X}
+    not.b %d1
+    and.b %d1,%d0
+    rts
+
+e_vwait:
+    bset #7,0x104B6F
+1:  tst.b 0x104B6F
+    bmi.s 1b
+    rts
+
+e_spr: .word {W(spr_tab)}
+e_text: .word {W(e_text)}
+""", why="TIME TRIAL: a new record's initials on the GOAL! screen")
+    rom.write(0xA18C, jsr(ent) + bytes.fromhex("4E71"), expect=bytes.fromhex("41ED8000302D289C"),
+              why="the GOAL! screen's wait over: a time trial's initials, then its results")
+    rom.write(rini, bytes.fromhex("4EF9") + (ent + 4).to_bytes(4, "big"), expect=rom.data[rini:rini + 6],
+              why="time trial results: the initials already entered on the GOAL! screen")
