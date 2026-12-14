@@ -84,6 +84,8 @@ def play(name, save, clip, now):
     if save != BOOT:                     # (a test recorded from power-on: no save)
         cmd += ["-state", save]
     cmd += ["-window", "-video", "none", "-sound", "none", "-nothrottle", "-skip_gameinfo", "-noautosave",
+           "-mouseprovider", "none", "-keyboardprovider", "none", "-joystickprovider", "none",
+           "-lightgunprovider", "none",            # (the user's mouse and screen left alone)
            "-cfg_directory", str(OUT / "cfg"), "-nvram_directory", str(OUT / "nvram"),
            "-snapshot_directory", str(out), "-snapname", "%i", "-autoboot_script", "tools/regress.lua"]
     if clip:
