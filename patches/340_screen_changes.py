@@ -5457,23 +5457,44 @@ zw_tab: .word {", ".join(str(v) for v in far_tab)}
     WM_SPOT = 12                            # px: the ring's centre within this of a spot's (each way) touches it
     WM_START = (1335, 174, 1357, 346)       # x from, y from, x to, y to: the left entrance (clears the spots)
     WM_CHECK = (1805, 184, 1831, 290)       # the top-right exit (all six touched: the bonus)
-    nov = 0x8C6FC
-    old = bytearray()
-    a = nov
-    while rom.u16(a) < 0x8000:
-        old += rom.data[a:a + 16]
-        a += 16
-    n0 = len(old) // 16
+    # Expert's STRAIGHT ROUTE!! IN ZIGZAG COURSE (zone 1, the cages' zigzag): the game's own actions - 0x60 START
+    # (the six heights set apart), 0x62-0x6C gates (each notes the rod's height, 0x108EAA, at 0x10A8BC + 2n), 0x6E
+    # CHECK (0x20FDE: every gate's height within 8 px of the first - pays the zone's scene, 0x12DE8). Six full-height
+    # gates across the zigzag at the user's places: keep the rod level while the cage zigzags. (The user tried "touch
+    # six gates placed high and low" first, then picked the straight line, 2026-12-15.) START sits just left of area
+    # 23 (1590, 820: the game's own, which would win over it).
+    EX_TOL = 12                             # px: every gate's height within this of the first's (the game's: 8)
+    EX_GATES = [(x, 794, x + 22, 976) for x in (1614, 1647, 1687, 1727, 1767, 1806)]   # ring boxes, as WM_START
+    EX_START = (1557, 794, 1579, 976)
+    EX_CHECK = (1858, 810, 1952, 956)        # the corridor up from the cages, under area 24 (its sign; it would win)
+    # 0x20FDE's tests: 8 -> EX_TOL, and its last (gate 5 against 6) against gate 1 like the rest. The cabinet never
+    # runs it (no course of its places a 0x6E area).
+    for k, at in enumerate((0x21002, 0x21014, 0x21026, 0x21038, 0x2104A)):
+        rom.write(at, bytes.fromhex("0C40") + EX_TOL.to_bytes(2, "big"), expect=bytes.fromhex("0C400008"),
+                  why="the straight route's check: %d px" % EX_TOL)
+    rom.write(0x21040, bytes.fromhex("3001"), expect=bytes.fromhex("3005"),
+              why="the straight route's check: gate 6 against gate 1")
     def ring_area(x0, y0, x1, y1):          # the ring's box -> area (x, y, w, h)
         return (x0 + 10, y0 + 26, x1 - x0 - 22, y1 - y0 - 22)
-    recs = [(*ring_area(*WM_START), 0x70)]
-    for k, (sx, sy) in enumerate(WM_SPOTS):
-        recs.append((*ring_area(sx - WM_SPOT, sy - WM_SPOT, sx + WM_SPOT, sy + WM_SPOT), 0x72 + 2 * k))
-    recs.append((*ring_area(*WM_CHECK), 0x7E))
-    new = bytes(old)
-    for i, (x, y, w, h, code) in enumerate(recs):
-        new += b"".join((v & 0xFFFF).to_bytes(2, "big") for v in (n0 + i, x, y, w, h, -1, 0, code))
-    new += b"\xff\xff"
+    def longer(table, start, boxes, check, base):
+        old = bytearray()
+        a = table
+        while rom.u16(a) < 0x8000:
+            old += rom.data[a:a + 16]
+            a += 16
+        n0 = len(old) // 16
+        recs = [(*ring_area(*start), base)]
+        recs += [(*ring_area(*b), base + 2 + 2 * k) for k, b in enumerate(boxes)]
+        recs.append((*ring_area(*check), base + 14))
+        new = bytes(old)
+        for i, (x, y, w, h, code) in enumerate(recs):
+            assert w >= 0 and h >= 0
+            new += b"".join((v & 0xFFFF).to_bytes(2, "big") for v in (n0 + i, x, y, w, h, -1, 0, code))
+        return new + b"\xff\xff"
+    nov, exp = 0x8C6FC, 0x8C99A
+    wm_new = longer(nov, WM_START, [(sx - WM_SPOT, sy - WM_SPOT, sx + WM_SPOT, sy + WM_SPOT) for sx, sy in WM_SPOTS],
+                    WM_CHECK, 0x70)
+    ex_new = longer(exp, EX_START, EX_GATES, EX_CHECK, 0x60)
     wm = rom.place_code(f"""
     lea 0x10A364,%a1                    | (the instructions replaced)
     movea.l 0x108BB4,%a0
@@ -5482,11 +5503,17 @@ zw_tab: .word {", ".join(str(v) for v in far_tab)}
     cmpi.b #1,0x{TT_RAM:X}
     beq.s 9f
     cmpa.l #0x{nov:X},%a0
-    bne.s 9f
+    bne.s 1f
     lea wm_areas(%pc),%a0               | Novice: with the windmill spots
+    bra.s 9f
+1:  cmpa.l #0x{exp:X},%a0
+    bne.s 9f
+    lea ex_areas(%pc),%a0               | Expert: with the zigzag's gates
 9:  rts
     .even
-wm_areas: .byte {", ".join(str(b) for b in new)}
-""", why="Novice: the triple windmill's spots")
+wm_areas: .byte {", ".join(str(b) for b in wm_new)}
+    .even
+ex_areas: .byte {", ".join(str(b) for b in ex_new)}
+""", why="Novice's windmill spots, expert's zigzag gates")
     rom.write(0x1C1A8, jsr(wm) + bytes.fromhex("4E71"), expect=bytes.fromhex("43ED2364206D0BB4"),
-              why="the area list's copy: Novice gets the windmill spots")
+              why="the area list's copy: the secret 1UPs' spots")
