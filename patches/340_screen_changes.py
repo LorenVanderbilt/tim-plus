@@ -4063,7 +4063,7 @@ tt_list:
     # trial goes straight to its results; after a new record it first asks for the initials over the GOAL! screen:
     # NEW RECORD in the big orange font at the top, the three letters under it, the game's own letter strip (its
     # table 0xAB6C, as 0xAB1C draws it) mid-screen above the GOAL! logo, with the box and arrows of the game's entry
-    # (sprites 310-315 there, copied here as 300-305 in palette 223, blank on this screen), and a countdown. Joystick
+    # (sprites 310-315 there, copied here as E_SPR's 6 in palette 223, blank on this screen), and a countdown. Joystick
     # left / right turns the strip a letter a press (the BIOS's repeat byte 0x10FD98), A or Start picks (the strip's
     # BS takes the last letter back, as B does; END finishes), as the game's entry (0xA7A8). After 3 letters the strip
     # holds BS / END only. Time up: the letters so far (none: SNK, as the game).
@@ -4071,7 +4071,9 @@ tt_list:
     E_ROW = 14                          # the letter strip's top fix row (the GOAL! logo starts near row 18)
     E_SECS = 40                         # the time limit, seconds
     E_PAUSE = 40                        # frames the finished initials stay up before the results
-    E_SPR = 300                         # the box and arrows' sprites (6)
+    E_SPR = 360                         # the box and arrows' sprites (6) - 300 at first, but the GOAL! logo's sprites
+                                        # can reach 300 by then (its "!" went missing, the user 2026-12-15); 360+ are
+                                        # unused in play and on this screen (the zap tally is 350-353, off here)
     E_PAL = 223                         # their palette (blank on the GOAL! screen)
     NEWR_C, NEWR_R = 11, 4              # NEW RECORD
     SLOT_C, SLOT_R = 17, 7              # the 3 letters (3 columns apart), their underlines on SLOT_R + 2
@@ -5314,3 +5316,108 @@ tv_tiles: .word {W(ttab)}
 """, why="TIME TRIAL: practice's time up announced")
     rom.write(0x9720, jsr(vo) + bytes([0x67, 0x9750 - 0x9728]), expect=vo_old,
               why="a miss's fall: the time-up line on practice in a time trial")
+
+    # A squeeze that would zap: further out. A rod wedged where nothing within PUSH_RADII is free (novice's slot
+    # reel by the 777 machine, the user's new_73: standing still, zapped again every time COOL ran out) - when a touch
+    # would cost a zap and the push found nowhere, the nearest spot FAR_RADII px away (8 directions) clear of the
+    # things and the walls, with no wall on the way there (tested every 8 px): the rod goes there, the one zap taken.
+    # The spot also FAR_MARGIN px clear of the things each way (not a passing gap between a reel's symbols - the
+    # first try landed in one and was carried on to the next zap). (A few frames' work at most, only at such a zap.)
+    FAR_MARGIN = 12
+    FAR_RADII = [24, 32, 40, 48]        # px out, nearest first
+    FAR_TESTS = 400                     # the push's test budget for this search
+    t_hits = [a for a in find_all(rom, bytes.fromhex("70015379") + BUDGET.to_bytes(4, "big"), 0x020000)
+              if rom.u16(a - 8) == 0x6100 and rom.u16(a - 4) == 0x6600]
+    assert len(t_hits) == 1, "the push's test / testw"
+    p_test, p_testw = t_hits[0] - 8, t_hits[0]
+    p_testl = p_test + 2 + (rom.u16(p_test + 2) ^ 0x8000) - 0x8000
+    z_pat = bytes.fromhex("4EB9") + push.to_bytes(4, "big") + bytes.fromhex("4A79") + COOL.to_bytes(4, "big")
+    z_sites = find_all(rom, z_pat, 0x020000)
+    assert len(z_sites) == 4, "the zap sites' push calls"
+    far_tab = []
+    for r in FAR_RADII:
+        for dx, dy in dirs:
+            far_tab += [dx, dy, r]
+    zw = rom.place_code(f"""
+    jsr 0x{push:X}
+    tst.w %d0                           | placed: done
+    beq.w 9f
+    tst.w 0x{COOL:X}                    | no zap coming: leave it to the push
+    bne.w 9f
+    movem.l %d0-%d7/%a0-%a6,-(%sp)
+    lea 0x108000,%a5
+    move.w 0x108EA4,%d0                 | the rod's object
+    lsl.w #7,%d0
+    lea 0x100000,%a3
+    adda.w %d0,%a3
+    move.w 0x108EA6,%d6                 | from where it is
+    move.w 0x108EAA,%d7
+    move.w #{FAR_TESTS},0x{BUDGET:X}
+    lea zw_tab(%pc),%a4
+    moveq #{len(far_tab) // 3 - 1},%d4
+1:  movem.w (%a4)+,%d2-%d3/%d5          | (dx, dy), r
+    move.w %d2,%d0                      | the spot: clear of the things and the walls?
+    muls %d5,%d0
+    add.w %d6,%d0
+    move.w %d0,12(%a3)
+    move.w %d3,%d0
+    muls %d5,%d0
+    add.w %d7,%d0
+    move.w %d0,14(%a3)
+    jsr 0x{p_test:X}
+    bne.w 5f
+    lea zw_m(%pc),%a2                   | a margin clear of the things
+    moveq #3,%d1
+6:  move.w 12(%a3),-(%sp)
+    move.w 14(%a3),-(%sp)
+    move.w (%a2)+,%d0
+    add.w %d0,12(%a3)
+    move.w (%a2)+,%d0
+    add.w %d0,14(%a3)
+    move.w %d1,-(%sp)
+    jsr 0x{p_testl:X}
+    sne %d0                             | (touching)
+    move.w (%sp)+,%d1
+    move.w (%sp)+,14(%a3)
+    move.w (%sp)+,12(%a3)
+    tst.b %d0
+    bne.s 5f
+    dbf %d1,6b
+    moveq #8,%d1                        | no wall on the way: every 8 px
+2:  cmp.w %d5,%d1
+    bcc.s 4f
+    move.w %d2,%d0
+    muls %d1,%d0
+    add.w %d6,%d0
+    move.w %d0,12(%a3)
+    move.w %d3,%d0
+    muls %d1,%d0
+    add.w %d7,%d0
+    move.w %d0,14(%a3)
+    jsr 0x{p_testw:X}
+    bne.s 5f
+    addq.w #8,%d1
+    bra.s 2b
+4:  move.w %d2,%d0                      | there
+    muls %d5,%d0
+    add.w %d6,%d0
+    move.w %d3,%d1
+    muls %d5,%d1
+    add.w %d7,%d1
+    move.w %d0,12(%a3)
+    move.w %d1,14(%a3)
+    move.w %d0,0x108EA6
+    move.w %d1,0x108EAA
+    move.w %d0,0x108EAE
+    move.w %d1,0x108EB0
+    bra.s 8f
+5:  dbf %d4,1b
+    move.w %d6,12(%a3)                  | nowhere: as it was
+    move.w %d7,14(%a3)
+8:  movem.l (%sp)+,%d0-%d7/%a0-%a6
+9:  rts
+zw_m: .word {FAR_MARGIN}, 0, -{FAR_MARGIN}, 0, 0, {FAR_MARGIN}, 0, -{FAR_MARGIN}
+zw_tab: .word {", ".join(str(v) for v in far_tab)}
+""", why="TIME TRIAL: a squeeze that would zap - out further")
+    for a in z_sites:
+        rom.write(a, jsr(zw), expect=z_pat[:6], why="a zap site's push: out further when squeezed")
