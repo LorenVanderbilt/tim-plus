@@ -1247,8 +1247,10 @@ snd_runs: .word {words(snd_runs)}
     # after pink A looked ugly), its background (3) brighter - the user's own edit of the swatch sheet
     # art/time_trial_wallpaper_colours.png. The first 7 are the background, the last 9 the lettering's shades - change any to
     # try other combinations (Neo Geo colour words)
-    PINK_A = [0x0000, 0x0000, 0x061A, 0x3406, 0x0518, 0x061A, 0x471C, 0x3D6E, 0x6C6E, 0x2D6E, 0x7C6D, 0x2C6D,
-              0x5B6C, 0x7B6C, 0x2B6C, 0x5A6B]   # "D grape" (the user, 2026-12-10). The pink they made, kept:
+    PINK_A = [0x0000, 0x0000, 0x061A, 0x3406, 0x0518, 0x061A, 0x471C, 0x673F, 0x584E, 0x094E, 0x1A4D, 0x2B4D,
+              0x0C5D, 0x1D5C, 0x4D5C, 0x7E5B]   # "D grape" (the user, 2026-12-10); its lettering a sweep, pink to
+    # violet, as the original wallpaper's blue to violet ("grape A", the user 2026-12-15: the old shades too flat -
+    # they were 0x3D6E, 0x6C6E, 0x2D6E, 0x7C6D, 0x2C6D, 0x5B6C, 0x7B6C, 0x2B6C, 0x5A6B). The pink they made, kept:
     # [0x0000, 0x0000, 0x6B18, 0x3916, 0x3916, 0x6B18, 0x0E2A, 0x5E49, 0x0E49, 0x3E49, 0x6D49, 0x3D48, 0x7C48,
     #  0x5C58, 0x1C58, 0x6B48]
     # Start in the attract (patch 020: to the logo, then the title with its menu): the demo game's sprites, PRESS
@@ -4685,8 +4687,10 @@ one_byte:                               | the sounds when the vblank skipped its
     # 2P CHALLENGE's wallpaper teal ("B deep teal", picked 2026-12-15 from the 2026-12-10 swatches), as TIME TRIAL's
     # grape: its rules screen (the blue set's address in its move.l #...,PAL_SRC) and, in a 2P game, the blue set (1)
     # the wallpaper builder queues (0x1B444, after TIME TRIAL's grape hook).
-    TEAL = [0x0000, 0x0000, 0x2078, 0x0055, 0x1066, 0x2078, 0x1099, 0x08FE, 0x38ED, 0x38ED, 0x08ED, 0x77DC,
-            0x47DC, 0x08DC, 0x67CC, 0x57CB]
+    # Its lettering dark at the words' edges, light in their middles (option 2 of the user's, 2026-12-15: the old
+    # shades too flat - they were 0x08FE, 0x38ED, 0x38ED, 0x08ED, 0x77DC, 0x47DC, 0x08DC, 0x67CC, 0x57CB).
+    TEAL = [0x0000, 0x0000, 0x2078, 0x0055, 0x1066, 0x2078, 0x1099, 0x35A9, 0x06BA, 0x07CB, 0x77CB, 0x48DC,
+            0x69DD, 0x1AED, 0x1BFE, 0x2CFF]
     blue_src = bytes.fromhex("23FC") + (0x4800C + 0x6A20).to_bytes(4, "big") + PAL_SRC.to_bytes(4, "big")
     p2_src = find_once(rom, blue_src, "2P's rules screen: its wallpaper colours", lo=0x0E0000)
     wall_prev = rom.u32(0x1B446)
