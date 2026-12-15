@@ -302,7 +302,6 @@ def apply(rom):
     for n in (1, 2):
         for pal, at in PORTRAIT_PALS[n]:
             assert rom.u16(at) == 0 and rom.u16(at + 2) == 0x0333, "2P winner: palette %d's colours?" % pal
-    m020 = load("020_menus.py")
     pat_title = bytes.fromhex("1039") + CURSOR.to_bytes(4, "big") + bytes.fromhex("6700")
     at = find_once(rom, pat_title, "2P: patch 020's title menu not found")
     arcade = at + 8 + int.from_bytes(rom.data[at + 8:at + 10], "big", signed=True)

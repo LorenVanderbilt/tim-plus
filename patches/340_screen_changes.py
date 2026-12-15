@@ -21,6 +21,7 @@ DESCRIPTION = ("Home console / standard MVS: cleaner screen changes on real hard
 #     skipped at 0x3A90 when its tile matches (nothing writes the fix layer before it in the vblank - checked).
 # The cabinet's game keeps its own loops.
 
+import patchlib
 from patchlib import jsr
 
 PLUS_OFF = 0x10EC63                     # patch 280's switch: 0 = the Plus on
@@ -336,6 +337,7 @@ fill_c:
     pat = bytes.fromhex("13FC0004") + PAL_REQ.to_bytes(4, "big") + bytes.fromhex("13FC0002")
     exit_at = rom.data.find(pat, 0, 0x100000)
     assert exit_at > 0 and rom.data.find(pat, exit_at + 1, 0x100000) < 0, "patch 170's options exit not found once"
+    put_back = patchlib.find_once(rom, bytes.fromhex("33D100401FFE"), "patch 020's vblank: the saved backdrop put back")
     bd = rom.place_code(f"""
     bra.w ex                            | +0 patch 170's options exit
     tst.b 0x{BLACK_BD:X}                | +4 patch 020's vblank, putting the backdrop back (a1 = the saved one)
@@ -351,7 +353,7 @@ ex: st 0x{BLACK_BD:X}
     rts
 """, why="leaving the options: a black backdrop, not the saved blue")
     rom.write(exit_at, jsr(bd) + bytes.fromhex("4E71"), expect=pat[:8], why="options exit: black backdrop")
-    rom.write(0xF1A5A, jsr(bd + 4), expect=bytes.fromhex("33D100401FFE"), why="the backdrop put back: black after the options")
+    rom.write(put_back, jsr(bd + 4), expect=bytes.fromhex("33D100401FFE"), why="the backdrop put back: black after the options")
 
     # Then the title's set-up (0x156E4) wrote its own backdrop (0xB013, a dark blue) mid picture, ~5 frames before
     # its fade-in (0x16062) starts from darker: the same frames showed dark blue. With the Plus on it's left to the
@@ -1275,7 +1277,7 @@ snd_runs: .word {words(snd_runs)}
     prev_vbl = rom.u32(0x1294)
     # each row's 9 sprite tiles: the game's font (fix tiles 0xF00 + character - '0', colours 1-7 and 14) in the top
     # 8 px of a 16 x 16 tile
-    def glyph(c):
+    def menu_glyph(c):
         if c == " ":
             return [[0] * 8 for _ in range(8)]
         return rom.fix_tile(0xF00 + ord(c) - 0x30)
@@ -1284,7 +1286,7 @@ snd_runs: .word {words(snd_runs)}
         for col in range(9):
             px = [[0] * 16 for _ in range(16)]
             for half in range(2):
-                g = glyph(line[2 * col + half])
+                g = menu_glyph(line[2 * col + half])
                 for y in range(8):
                     for x in range(8):
                         px[y][8 * half + x] = g[y][x]
@@ -3486,7 +3488,7 @@ yellow: .word {w(yellow)}
                     w = (0x6601 if odd else 0x6611) if c == c0 else (0x6602 if odd else 0x6612) if c == c1 else 0x6EC0
                 cells[(c, r)] = w
 
-    def runs(cells):                    # [VRAM, count - 1, words...] along each row, 0 at the end
+    def fix_runs(cells):                    # [VRAM, count - 1, words...] along each row, 0 at the end
         out = []
         for r in sorted({r for c, r in cells}):
             cs = sorted(c for c, rr in cells if rr == r)
@@ -3506,7 +3508,7 @@ yellow: .word {w(yellow)}
     box_cells(cells, MENU_C0, MENU_R0, MENU_C1, MENU_R0 + 5)
     tall_cells(cells, MENU_C0 + 3, MENU_R0 + 1, "TRY AGAIN")
     tall_cells(cells, MENU_C0 + 3, MENU_R0 + 3, "EXIT")
-    common = runs(cells)
+    common = fix_runs(cells)
     screens = []
     for course in range(4):
         cells = {}
@@ -3514,12 +3516,12 @@ yellow: .word {w(yellow)}
         labels = ["CHECKPOINT %d" % (i + 1) for i in range(NCP[course])] + ["GOAL", "ZAPS"]
         for i, l in enumerate(labels):
             small_cells(cells, LABEL_C, ITEM_R + 2 * i, l)
-        screens.append(runs(cells))
+        screens.append(fix_runs(cells))
     stat = {}
     for name, text in (("new", "NEW RECORD"), ("out", "OUT OF TIME")):
         cells = {}
         tall_cells(cells, 12 if name == "new" else 20 - len(text) // 2, STAT_R, text)
-        stat[name] = runs(cells)
+        stat[name] = fix_runs(cells)
     solid = rom.add_sprite_tile([[1] * 16 for _ in range(16)], why="time trial results: the black backing", share=True)
     b_tile, b_attr = solid & 0xFFFF, (16 << 8) | ((solid >> 16) << 4)
     b_y = 8 * (COLS_R - 2)
@@ -4093,7 +4095,7 @@ tt_list:
     for k in range(3):
         cells[(SLOT_C + 3 * k, SLOT_R + 2)] = 0x94F8
         cells[(SLOT_C + 3 * k + 1, SLOT_R + 2)] = 0x94F9
-    e_text = runs(cells)
+    e_text = fix_runs(cells)
     rini = rom.data.find(bytes.fromhex("43F9") + LAST_INI.to_bytes(4, "big") + bytes.fromhex("0C110041"), res)
     rdraw = rom.data.find(bytes.fromhex("7602700010313000"), rini)
     assert res < rini < rdraw < rini + 0x100, "TT entry: r_initials / r_ini_draw"
@@ -4439,10 +4441,6 @@ m_names: .ascii "{names_blob}"
     # The pick sound (the user, 2026-12-14): the sound test's SOUND EFFECT 02, on picking any of the title menu's
     # four rows and START on the 2P CHALLENGE / TIME TRIAL rules screens.
     PICK_SFX = load_patch("020_menus.py").voice_lists(rom)[0][1]
-    # The music comes MUS_DELAY frames after the pick sound: sent together, the sound driver took the effect's
-    # second byte (0x21) as the song (NOVICE played - the user, 2026-12-14).
-    MUS_DELAY = 8
-    MUS_WAIT = 0x10EDC5                 # (spare RAM) byte: frames until the select's music (0 = none)
     ir_tail = bytes.fromhex("4A444E754BF9001080004A39")
     ir = find_once(rom, ir_tail, "inline_rules' end (then skip250)", lo=0x0E0000) - 4
     assert rom.data[ir:ir + 2] == b"\x61\x00", "inline_rules' bsr.w rules"
@@ -4454,7 +4452,8 @@ m_names: .ascii "{names_blob}"
     movem.l %d0-%d7/%a0-%a6,-(%sp)
     moveq #{PICK_SFX},%d0               | (the menu's pick sound, as the title menu's)
     jsr 0x243C
-    move.b #{MUS_DELAY},0x{MUS_WAIT:X}  | the music a few frames after (main_wait)
+    move.w #0x{SELECT_MUSIC:X},%d0
+    jsr 0x243C
     movem.l (%sp)+,%d0-%d7/%a0-%a6
 1:  tst.w %d4
     rts
@@ -4566,19 +4565,105 @@ all_off:
               why="the sound test: B stops every sound")
     rom.write(opt_call, jsr(stest + 8), expect=jsr(options20), why="the options: the title's music again if changed")
 
-    # The select's music after the pick sound: a count in the main loop (0x1066's jsr, chained - a jmp on, so the
-    # stack stays as the hooks after expect).
-    main_next = rom.u32(0x1068)
-    mwait = rom.place_code(f"""
-    tst.b 0x{MUS_WAIT:X}
+    # Patch 190 (the course select's objects hidden until the deck) has been switched off since patch 290 (its bank
+    # test aims at no object), but its two hooks still ran every frame. They're taken out of their chains: whatever
+    # jumped to them now jumps where they went. (Its code stays until the pre-release clean-up, so nothing moves.)
+    bank_test = find_once(rom, bytes.fromhex("0C68FFFF0004"), "patch 190's bank test (as patch 290 left it)")
+    base190 = None
+    for a in range(bank_test - 2, bank_test - 128, -2):
+        if rom.data[a:a + 2] == b"\x60\x00" and rom.data[a + 4:a + 6] == b"\x60\x00":
+            base190 = a
+            break
+    assert base190, "patch 190's entry table"
+    hide190 = base190 + 2 + int.from_bytes(rom.data[base190 + 2:base190 + 4], "big", signed=True)
+    show190 = base190 + 6 + int.from_bytes(rom.data[base190 + 6:base190 + 8], "big", signed=True)
+    assert hide190 < bank_test < show190 and rom.data[hide190:hide190 + 2] == bytes.fromhex("4A39"), "patch 190's hide"
+    def first_jmp(start):
+        a = rom.data.find(bytes.fromhex("4EF9"), start, start + 0x80)
+        assert a > 0
+        return rom.u32(a + 2)
+    for entry, after in ((base190, first_jmp(hide190)), (base190 + 4, first_jmp(show190))):
+        refs = [a for a in find_all(rom, entry.to_bytes(4, "big"), 0, 0x100000)]
+        assert len(refs) == 1, "patch 190's hook +%d: %d references" % (entry - base190, len(refs))
+        rom.write(refs[0], after.to_bytes(4, "big"), expect=entry.to_bytes(4, "big"),
+                  why="patch 190's switched-off hook out of its chain")
+
+    # The power-on intro (patches 080 / 110) only at a fresh start. Patch 110 cleared its flags at every start of the
+    # attract (request 2), and again at the attract's step 4 whenever the flag was left from before, so the intro
+    # played after every game: a stand-in, because on the BackBit work RAM survives loading the game again and patch
+    # 080's flag stayed set. A fresh start is told apart by the BIOS's request 0 (power-on, a reset, a load: the BIOS
+    # calls it before request 2; after a game it calls only request 2): it sets FRESH, and request 2 clears the
+    # intro's flags only then. After a game only the music's sent flag is cleared, so the title's music still starts
+    # early (patch 080's attract_off). Patch 110's step-4 check is taken out of the scene chain.
+    FRESH = 0x10EDC5                    # (spare RAM) byte: request 0 came, request 2 not yet
+    INTRO080, MUSIC_SENT080 = 0x10EEFA, 0x10EEFB
+    req0, req2 = rom.u32(0x1000), rom.u32(0x1008)
+    assert rom.data[req2:req2 + 2] == b"\x60\x00"             # patch 280's: bra.w; bsr.s switch; jmp patch 110's
+    r2_body = req2 + 2 + int.from_bytes(rom.data[req2 + 2:req2 + 4], "big", signed=True)
+    assert rom.data[r2_body + 2:r2_body + 4] == bytes.fromhex("4EF9")
+    req2_110 = rom.u32(r2_body + 4)
+    assert rom.data[req2_110:req2_110 + 2] == b"\x60\x00"     # patch 110's entry table (+0 request 2, +4 scene)
+    body110 = req2_110 + 2 + int.from_bytes(rom.data[req2_110 + 2:req2_110 + 4], "big", signed=True)
+    after110 = first_jmp(body110)                                 # patch 020's attract start
+    scene110 = rom.u32(0xE350)
+    assert scene110 == req2_110 + 4, "patch 110's scene hook is the chain's first"
+    s_body = scene110 + 2 + int.from_bytes(rom.data[scene110 + 2:scene110 + 4], "big", signed=True)
+    scene_after = first_jmp(s_body)
+    fresh = rom.place_code(f"""
+    bra.w f_req0                        | +0 request 0
+f_req2:                                 | +4 request 2, after patch 280's switch
+    tst.b 0x{FRESH:X}
+    beq.s 1f
+    clr.b 0x{FRESH:X}
+    jmp 0x{req2_110:X}                  | patch 110: the intro's flags cleared, then the attract
+1:  tst.b 0x10FD82
+    bne.s 2f
+    clr.b 0x{MUSIC_SENT080:X}           | after a game: the title's music (no intro)
+2:  jmp 0x{after110:X}
+f_req0:
+    st 0x{FRESH:X}
+    jmp 0x{req0:X}
+""", why="the intro: only at a fresh start")
+    rom.write(0x1000, fresh.to_bytes(4, "big"), expect=req0.to_bytes(4, "big"), why="USER request 0: a fresh start")
+    rom.write(r2_body + 4, (fresh + 4).to_bytes(4, "big"), expect=req2_110.to_bytes(4, "big"),
+              why="USER request 2: the intro only after a fresh start")
+    rom.write(0xE350, scene_after.to_bytes(4, "big"), expect=scene110.to_bytes(4, "big"),
+              why="attract scenes: patch 110's stale-flag check out (the intro after every game)")
+
+    # The TIME TRIAL entry's sounds: the GOAL! screen's entry loop runs inside the game's frame (0x10A87E set), so the
+    # vblank skips its sound sending, and the entry sent the bytes itself mid-frame (e_snd_out: 0x137A, a delay loop,
+    # 0x13F6). Now the vblank sends them, at its start, as patch 020's does for its menus (the second byte of the last
+    # command, then the first of the next): the entry's wait (e_vwait) raises E_ON each frame. e_snd_out is left as a
+    # plain rts (its code goes in the pre-release clean-up).
+    E_ON = 0x10EDC6                     # (spare RAM) byte: the entry is waiting for this vblank
+    OWN = 0x10EF07                      # patch 020's: its vblank sends the sounds itself while set
+    ent_at = rom.u32(0xA18E)            # the GOAL! hook's jsr: the entry's code
+    wait_pat = bytes.fromhex("08F9000700104B6F4A3900104B6F6BF84E75")
+    ew = rom.data.find(wait_pat, ent_at, ent_at + 0x1000)
+    assert ew > 0, "the entry's e_vwait"
+    so_pat = bytes.fromhex("48E7FFFE4BF9001080004EB8137A303C00C851C8FFFE4EB813F6")
+    so = find_once(rom, so_pat, "the entry's e_snd_out", lo=ent_at)
+    vbl_prev = rom.u32(0x1294)
+    esnd = rom.place_code(f"""
+    bra.w e_v                           | +0 the vblank's chain
+    st 0x{E_ON:X}                       | +4 the entry's wait (its bset #7,0x104B6F, then waits)
+    bset #7,0x104B6F
+    rts
+e_v:
+    tst.b 0x{E_ON:X}
     beq.s 9f
-    subq.b #1,0x{MUS_WAIT:X}
+    clr.b 0x{E_ON:X}
+    tst.b 0x{OWN:X}                     | (patch 020's sends them then)
     bne.s 9f
+    tst.w 0x10A87E                      | (the vblank sends them itself)
+    beq.s 9f
     movem.l %d0-%d7/%a0-%a6,-(%sp)
-    move.w #0x{SELECT_MUSIC:X},%d0
-    jsr 0x243C
+    lea 0x108000,%a5
+    jsr 0x13F6                          | the second byte of the last command, then the first of the next
+    jsr 0x1364
     movem.l (%sp)+,%d0-%d7/%a0-%a6
-9:  jmp 0x{main_next:X}
-""", why="2P CHALLENGE / TIME TRIAL: the select's music, after the pick sound")
-    rom.write(0x1068, mwait.to_bytes(4, "big"), expect=main_next.to_bytes(4, "big"),
-              why="main loop: the select's music after the pick sound")
+9:  jmp 0x{vbl_prev:X}
+""", why="TIME TRIAL entry: its sounds sent by the vblank")
+    rom.write(0x1294, esnd.to_bytes(4, "big"), expect=vbl_prev.to_bytes(4, "big"), why="vblank: the TT entry's sounds")
+    rom.write(ew, jsr(esnd + 4) + bytes.fromhex("4E71"), expect=wait_pat[:8], why="the TT entry's wait: E_ON")
+    rom.write(so, bytes.fromhex("4E754E71"), expect=so_pat[:4], why="the TT entry: no sending by hand")
