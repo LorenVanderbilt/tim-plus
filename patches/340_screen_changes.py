@@ -4632,8 +4632,8 @@ f_req0:
 
     # The TIME TRIAL entry's sounds: the GOAL! screen's entry loop runs inside the game's frame (0x10A87E set), so the
     # vblank skips its sound sending, and the entry sent the bytes itself mid-frame (e_snd_out: 0x137A, a delay loop,
-    # 0x13F6). Now the vblank sends them, at its start, as patch 020's does for its menus (the second byte of the last
-    # command, then the first of the next): the entry's wait (e_vwait) raises E_ON each frame. e_snd_out is left as a
+    # 0x13F6). Now the vblank sends them, at its start, as patch 020's does for its menus, one byte a vblank: the
+    # entry's wait (e_vwait) raises E_ON each frame. e_snd_out is left as a
     # plain rts (its code goes in the pre-release clean-up).
     E_ON = 0x10EDC6                     # (spare RAM) byte: the entry is waiting for this vblank
     OWN = 0x10EF07                      # patch 020's: its vblank sends the sounds itself while set
@@ -4659,11 +4659,56 @@ e_v:
     beq.s 9f
     movem.l %d0-%d7/%a0-%a6,-(%sp)
     lea 0x108000,%a5
-    jsr 0x13F6                          | the second byte of the last command, then the first of the next
-    jsr 0x1364
+    bsr.s one_byte
     movem.l (%sp)+,%d0-%d7/%a0-%a6
 9:  jmp 0x{vbl_prev:X}
+one_byte:                               | the sounds when the vblank skipped its own sending (0x10A87E set): one
+    tst.w 0x10A87E                      | byte a vblank - a command's second byte if one is waiting (0x137A set
+    beq.s 2f                            | bit 3 of 0x104B6F), else the next one's first. Patch 020's sent even
+    btst #3,0x104B6F                    | when the vblank had (the rules screen): bytes back to back, the sound
+    beq.s 1f                            | CPU lost the pick's 0x1A and took its 0x21 for a song (NOVICE)
+    jmp 0x13F6
+1:  jmp 0x1364
+2:  rts
 """, why="TIME TRIAL entry: its sounds sent by the vblank")
     rom.write(0x1294, esnd.to_bytes(4, "big"), expect=vbl_prev.to_bytes(4, "big"), why="vblank: the TT entry's sounds")
+    # Patch 020's vblank sends its menus' sounds (OWN set: the options, the rules screens, the pause) as 0x13F6 then
+    # 0x1364 back to back, even on a frame the vblank sent its own: now one_byte's.
+    one_byte = esnd + rom.data[esnd:esnd + 0x80].find(bytes.fromhex("0839000300104B6F")) - 8
+    assert one_byte > esnd and rom.data[one_byte:one_byte + 6] == bytes.fromhex("4A790010A87E"), "one_byte"
+    pair = bytes.fromhex("4EB813F64EB81364")
+    pair_at = find_once(rom, pair, "patch 020's menu sound sender", lo=0x0E0000)
+    rom.write(pair_at, jsr(one_byte) + bytes.fromhex("4E71"), expect=pair, why="menus' sounds: one byte a vblank")
     rom.write(ew, jsr(esnd + 4) + bytes.fromhex("4E71"), expect=wait_pat[:8], why="the TT entry's wait: E_ON")
     rom.write(so, bytes.fromhex("4E754E71"), expect=so_pat[:4], why="the TT entry: no sending by hand")
+
+    # 2P CHALLENGE's wallpaper teal ("B deep teal", picked 2026-12-15 from the 2026-12-10 swatches), as TIME TRIAL's
+    # grape: its rules screen (the blue set's address in its move.l #...,PAL_SRC) and, in a 2P game, the blue set (1)
+    # the wallpaper builder queues (0x1B444, after TIME TRIAL's grape hook).
+    TEAL = [0x0000, 0x0000, 0x2078, 0x0055, 0x1066, 0x2078, 0x1099, 0x08FE, 0x38ED, 0x38ED, 0x08ED, 0x77DC,
+            0x47DC, 0x08DC, 0x67CC, 0x57CB]
+    blue_src = bytes.fromhex("23FC") + (0x4800C + 0x6A20).to_bytes(4, "big") + PAL_SRC.to_bytes(4, "big")
+    p2_src = find_once(rom, blue_src, "2P's rules screen: its wallpaper colours", lo=0x0E0000)
+    wall_prev = rom.u32(0x1B446)
+    teal = rom.place_code(f"""
+    jsr 0x{wall_prev:X}                 | the colours queued (and TIME TRIAL's grape)
+    tst.b 0x{PLUS_OFF:X}
+    bne.s 9f
+    tst.b 0x{TWO_P250:X}
+    beq.s 9f
+    cmpi.w #1,0x108072                  | the blue set (the course select's)
+    bne.s 9f
+    movem.l %d0/%a0-%a1,-(%sp)
+    lea teal(%pc),%a0
+    lea 0x{0x102AEC + 0x200:X},%a1
+    moveq #7,%d0
+1:  move.l (%a0)+,(%a1)+
+    dbf %d0,1b
+    movem.l (%sp)+,%d0/%a0-%a1
+9:  rts
+teal: .word {", ".join("0x%04X" % c for c in TEAL)}
+""", why="2P CHALLENGE: the wallpaper teal")
+    teal_tab = teal + rom.data[teal:teal + 0x80].find(b"".join(c.to_bytes(2, "big") for c in TEAL))
+    rom.write(0x1B446, teal.to_bytes(4, "big"), expect=wall_prev.to_bytes(4, "big"), why="2P CHALLENGE: the wallpaper teal")
+    rom.write(p2_src + 2, teal_tab.to_bytes(4, "big"), expect=(0x4800C + 0x6A20).to_bytes(4, "big"),
+              why="2P CHALLENGE's rules screen: teal")
