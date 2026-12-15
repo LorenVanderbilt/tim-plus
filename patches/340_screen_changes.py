@@ -1401,8 +1401,8 @@ back_b:                                 | B in the character / course select: ba
     bra.s to_title
 3:  cmpi.w #20,%d0
     bne.s 9b
-    cmpi.w #7,0x10A89A                  | the course select, waiting
-    bhi.s 9b
+    cmpi.w #16,0x10A8A0                 | the course select, waiting or sliding (its input state; 20 = picked -
+    bne.s 9b                            | the slide's position, 0x10A89A, let a B mid-slide through as a pick)
     tst.b 0x{TT:X}
     bne.s to_title
     tst.b 0x{TWO_P250:X}
@@ -1429,8 +1429,8 @@ to_title:                               | out of the game, to the title with its
     move #0x2700,%sr                    | the attract's start (RAM cleared, mode 0) - with the vblank held off,
     jsr 0x10A8                          | as under the BIOS (its RAM half cleared, the vblank's sprite lists ran
     move #0x2000,%sr                    | 65536 long)
-    move.w #0x8005,%d0                  | the music stopped (patch 020's sound test stop: the select's music
-    jsr 0x243C                          | played on into the title - the user, 2026-12-10)
+    move.w #0x800C,%d0                  | the title's music (MUSIC 01), from the start: the select's played on
+    jsr 0x243C                          | into the title (2026-12-10), then a stop left it silent (2026-12-14)
     clr.b 0x{TT:X}
     clr.b 0x{TWO_P250:X}
     clr.b 0x{PLAYED:X}
@@ -4430,3 +4430,155 @@ m_names: .ascii "{names_blob}"
     sfx_at = find_once(rom, sfx_old, "the sound test's SOUND EFFECT number")
     rom.write(sfx_at, bytes.fromhex("7802303C") + fix_vram(30, 10).to_bytes(2, "big"), expect=sfx_old,
               why="the sound test: SOUND EFFECT's number in 2 digits, as the others")
+
+    # --- 2P CHALLENGE / TIME TRIAL: the select's music from START on their rules screen (the user, 2026-12-14: "the
+    # select music should play until you get to the course"). The game plays it at the character select's set-up
+    # (0xD676), which both modes skip, so the title's played on. inline_rules (bsr.w rules; tst.w d4; rts - Z set =
+    # START) becomes jsr here; rts: START sends the sound test's MUSIC 03 (0x800E = 0x2028); BACK keeps the title's.
+    SELECT_MUSIC = 0x800E
+    # The pick sound (the user, 2026-12-14): the sound test's SOUND EFFECT 02, on picking any of the title menu's
+    # four rows and START on the 2P CHALLENGE / TIME TRIAL rules screens.
+    PICK_SFX = load_patch("020_menus.py").voice_lists(rom)[0][1]
+    # The music comes MUS_DELAY frames after the pick sound: sent together, the sound driver took the effect's
+    # second byte (0x21) as the song (NOVICE played - the user, 2026-12-14).
+    MUS_DELAY = 8
+    MUS_WAIT = 0x10EDC5                 # (spare RAM) byte: frames until the select's music (0 = none)
+    ir_tail = bytes.fromhex("4A444E754BF9001080004A39")
+    ir = find_once(rom, ir_tail, "inline_rules' end (then skip250)", lo=0x0E0000) - 4
+    assert rom.data[ir:ir + 2] == b"\x61\x00", "inline_rules' bsr.w rules"
+    rules_at = ir + 2 + int.from_bytes(rom.data[ir + 2:ir + 4], "big", signed=True)
+    sel = rom.place_code(f"""
+    jsr 0x{rules_at:X}
+    tst.w %d4
+    bne.s 1f
+    movem.l %d0-%d7/%a0-%a6,-(%sp)
+    moveq #{PICK_SFX},%d0               | (the menu's pick sound, as the title menu's)
+    jsr 0x243C
+    move.b #{MUS_DELAY},0x{MUS_WAIT:X}  | the music a few frames after (main_wait)
+    movem.l (%sp)+,%d0-%d7/%a0-%a6
+1:  tst.w %d4
+    rts
+""", why="2P CHALLENGE / TIME TRIAL: the select's music from START")
+    rom.write(ir, jsr(sel) + bytes.fromhex("4E75"), expect=rom.data[ir:ir + 8],
+              why="the rules screen: START plays the select's music")
+
+    # The title menu (the user, 2026-12-14): moving between its rows plays SOUND EFFECT 01, picking one 02. ARCADE's
+    # pick waits for the game's start-up, which sends sound off (0x8001) the frame after: it's queued after that
+    # (the vblank sends the music queue - sound off, 0x8002 - before any effect), so the sound off still stops
+    # everything (a sound test's looping effect too) and the pick plays out.
+    MOVE_SFX = load_patch("020_menus.py").voice_lists(rom)[0][0]
+    SND_USED = 0x10EDC2                 # (spare RAM) byte: the sound test played or stopped a sound
+    PICK_WAIT = 0x10EDC3                # (spare RAM) byte: ARCADE picked - its pick sound after the start's sound off
+    mv_pat = bytes.fromhex("10390010FD9780390010FD9D08000000")
+    mv = [a for a in find_all(rom, mv_pat, 0x0E0000, 0x100000)
+          if rom.data[a + 18:a + 24] == bytes.fromhex("5339") + CURSOR20.to_bytes(4, "big")
+          and rom.data[a + 28:a + 30] == bytes([0, len(MENU_ROWS) - 1])]     # (patch 020's 3-row one is there too)
+    assert len(mv) == 1, "the title menu's cursor"
+    mo_pat = bytes.fromhex("48E780C041F9003C000043FA")
+    mo = find_once(rom, mo_pat, "the title menu's menu_off", lo=0x0E0000) + 4
+    tmenu = rom.place_code(f"""
+    bra.w t_move                        | +0 the cursor's input (in place of or.b 0x10FD9D,d0)
+t_pick:                                 | +4 menu_off's lea 0x3C0000,a0: a row picked
+    lea 0x3C0000,%a0
+    tst.b 0x{CURSOR20:X}
+    bne.s 1f
+    st 0x{PICK_WAIT:X}                  | ARCADE: at the game's start
+    rts
+1:  movem.l %d0-%d7/%a0-%a6,-(%sp)
+    moveq #{PICK_SFX},%d0
+    jsr 0x243C
+    movem.l (%sp)+,%d0-%d7/%a0-%a6
+    rts
+t_move:
+    or.b 0x10FD9D,%d0
+    btst #0,%d0                         | Up or Down: the move sound
+    bne.s 1f
+    btst #1,%d0
+    beq.s 2f
+1:  movem.l %d0-%d7/%a0-%a6,-(%sp)
+    moveq #{MOVE_SFX},%d0
+    jsr 0x243C
+    movem.l (%sp)+,%d0-%d7/%a0-%a6
+2:  rts
+""", why="the title menu: its move and pick sounds")
+    rom.write(mv[0] + 6, jsr(tmenu), expect=bytes.fromhex("80390010FD9D"), why="the title menu: the move sound")
+    rom.write(mo, jsr(tmenu + 4), expect=bytes.fromhex("41F9003C0000"), why="the title menu: the pick sound")
+
+    soff = rom.place_code(f"""
+    move.w #0x8001,%d0                  | (as the game's start-up: sound off)
+    jsr 0x243C
+    tst.b 0x{PICK_WAIT:X}
+    beq.s 1f
+    clr.b 0x{PICK_WAIT:X}
+    moveq #{PICK_SFX},%d0               | ARCADE's pick sound, after it
+    jsr 0x243C
+1:  rts
+""", why="the game's start: ARCADE's pick sound after the sound off")
+    rom.write(0xD50E, jsr(soff) + bytes.fromhex("4E714E71"), expect=bytes.fromhex("303C80014EB90000243C"),
+              why="the game's start: ARCADE's pick sound")
+
+    # The sound test (patch 170): the options play no sounds of their own, so any sound while they're up is the
+    # sound test's: it marks SND_USED (0x243C's own hook, chained). B there now stops every sound (sound off, then
+    # 0x8002 as the game's start does - its stop, 0x8005, was the music's only: a looping effect played on). Out of
+    # the options with SND_USED, everything stops and the title's music starts again; without, the title's plays on.
+    OPT_UP = 0x10EDC4                   # (spare RAM) byte: the options are up
+    opt_call = find_once(rom, jsr(options20), "the title menu's OPTIONS call", lo=0x0E0000)
+    sc_pat = bytes.fromhex("4EB8243C080700056700")
+    ox = [a for a in find_all(rom, bytes.fromhex("4EB900C004C24EB9"), 0x0E0000, 0x100000)
+          if rom.data[a + 12:a + 20] == bytes.fromhex("4E7113FC00020010")]
+    assert len(ox) == 1, "patch 170's options exit"
+    sc = [a for a in find_all(rom, sc_pat, ox[0], ox[0] + 0x400)     # (patch 020's old sound test has one too)
+          if rom.data[a + 12:a + 20] == bytes.fromhex("303C80054EB8243C")]
+    assert len(sc) == 1, "patch 170's sound test stop"
+    assert rom.data[0x243C:0x243E] == b"\x4E\xF9"
+    snd_next = rom.u32(0x243E)
+    stest = rom.place_code(f"""
+    bra.w s_any                         | +0 0x243C: any sound
+    bra.w s_stop                        | +4 the sound test's B
+    clr.b 0x{SND_USED:X}                | +8 the title menu's OPTIONS
+    st 0x{OPT_UP:X}
+    jsr 0x{options20:X}
+    clr.b 0x{OPT_UP:X}
+    tst.b 0x{SND_USED:X}
+    beq.s 9f
+    clr.b 0x{SND_USED:X}
+    movem.l %d0-%d7/%a0-%a6,-(%sp)
+    bsr.s all_off
+    move.w #0x800C,%d0                  | MUSIC 01, the title's
+    jsr 0x243C
+    movem.l (%sp)+,%d0-%d7/%a0-%a6
+9:  rts
+s_any:
+    tst.b 0x{OPT_UP:X}
+    beq.s 1f
+    st 0x{SND_USED:X}
+1:  jmp 0x{snd_next:X}
+s_stop:
+all_off:
+    move.w #0x8001,%d0
+    jsr 0x243C
+    move.w #0x8002,%d0
+    jmp 0x243C
+""", why="the sound test: B stops every sound; the title's music after it")
+    rom.write(0x243E, stest.to_bytes(4, "big"), expect=snd_next.to_bytes(4, "big"),
+              why="sounds: marked while the options are up")
+    rom.write(sc[0] + 12, jsr(stest + 4) + bytes.fromhex("4E71"), expect=bytes.fromhex("303C80054EB8243C"),
+              why="the sound test: B stops every sound")
+    rom.write(opt_call, jsr(stest + 8), expect=jsr(options20), why="the options: the title's music again if changed")
+
+    # The select's music after the pick sound: a count in the main loop (0x1066's jsr, chained - a jmp on, so the
+    # stack stays as the hooks after expect).
+    main_next = rom.u32(0x1068)
+    mwait = rom.place_code(f"""
+    tst.b 0x{MUS_WAIT:X}
+    beq.s 9f
+    subq.b #1,0x{MUS_WAIT:X}
+    bne.s 9f
+    movem.l %d0-%d7/%a0-%a6,-(%sp)
+    move.w #0x{SELECT_MUSIC:X},%d0
+    jsr 0x243C
+    movem.l (%sp)+,%d0-%d7/%a0-%a6
+9:  jmp 0x{main_next:X}
+""", why="2P CHALLENGE / TIME TRIAL: the select's music, after the pick sound")
+    rom.write(0x1068, mwait.to_bytes(4, "big"), expect=main_next.to_bytes(4, "big"),
+              why="main loop: the select's music after the pick sound")
