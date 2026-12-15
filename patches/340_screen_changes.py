@@ -5440,3 +5440,53 @@ zw_tab: .word {", ".join(str(v) for v in far_tab)}
     assert tm_src.count("0x10A87E") == 0 and ("jmp 0x%X" % tm_prev) in tm_src
     tm = rom.place_code(tm_src, why="TIME TRIAL: the zap tally, from the main loop")
     rom.write(0x1068, tm.to_bytes(4, "big"), expect=tm_prev.to_bytes(4, "big"), why="the main loop: the zap tally")
+
+    # --- The cut 1UPs, restored: Novice's COMPLETE TRIPLE WINDMILL (the user, 2026-12-15) --------------------------
+    # The game has the switch actions (area codes 0x70 clear, 0x72-0x7C six spots - sound 5 and a mark at
+    # 0x10A8BC + 2n, 0x7E all six marked: the bonus flag 0x10A8B8 and 0x10A8BA bit 1) and Novice zone 1's bonus scene
+    # (0x12DA0, a try), but no course places those areas. Novice's area list (ROM 0x8C6FC, copied to 0x10A364 at a
+    # zone / try start by 0x1C1A8) gets them in a longer copy here: six spots placed by the user across the three
+    # windmills, START (clears the marks) at the windmills' left entrance, CHECK at their top-right exit. An area
+    # fires once a try (+12 bit 15); the first area matching the rod wins, so these go last (START just right of the
+    # entrance's voice line, area 23). Not on the cabinet nor in a time trial.
+    # The marks are drawn by tools/probes/bonus_spots.lua (MAME only) - in the game they're unseen.
+    # An area fires when the rod's (x + 22, y + 22) is in (ax .. ax + w + 22, ay .. ay + h + 22); the ring is drawn
+    # at (x + 12, y - 4) - so ring-centred: x from ax - 10 to ax + w + 12, y from ay - 26 to ay + h - 4.
+    # Placed by the user on a map (scratchpad placer page, 2026-12-15) - all in the rod ring's centre, world px:
+    WM_SPOTS = [(1413, 216), (1519, 214), (1648, 504), (1713, 372), (1638, 140), (1772, 174)]   # the six spots
+    WM_SPOT = 12                            # px: the ring's centre within this of a spot's (each way) touches it
+    WM_START = (1335, 174, 1357, 346)       # x from, y from, x to, y to: the left entrance (clears the spots)
+    WM_CHECK = (1805, 184, 1831, 290)       # the top-right exit (all six touched: the bonus)
+    nov = 0x8C6FC
+    old = bytearray()
+    a = nov
+    while rom.u16(a) < 0x8000:
+        old += rom.data[a:a + 16]
+        a += 16
+    n0 = len(old) // 16
+    def ring_area(x0, y0, x1, y1):          # the ring's box -> area (x, y, w, h)
+        return (x0 + 10, y0 + 26, x1 - x0 - 22, y1 - y0 - 22)
+    recs = [(*ring_area(*WM_START), 0x70)]
+    for k, (sx, sy) in enumerate(WM_SPOTS):
+        recs.append((*ring_area(sx - WM_SPOT, sy - WM_SPOT, sx + WM_SPOT, sy + WM_SPOT), 0x72 + 2 * k))
+    recs.append((*ring_area(*WM_CHECK), 0x7E))
+    new = bytes(old)
+    for i, (x, y, w, h, code) in enumerate(recs):
+        new += b"".join((v & 0xFFFF).to_bytes(2, "big") for v in (n0 + i, x, y, w, h, -1, 0, code))
+    new += b"\xff\xff"
+    wm = rom.place_code(f"""
+    lea 0x10A364,%a1                    | (the instructions replaced)
+    movea.l 0x108BB4,%a0
+    tst.b 0x{PLUS_OFF:X}
+    bne.s 9f
+    cmpi.b #1,0x{TT_RAM:X}
+    beq.s 9f
+    cmpa.l #0x{nov:X},%a0
+    bne.s 9f
+    lea wm_areas(%pc),%a0               | Novice: with the windmill spots
+9:  rts
+    .even
+wm_areas: .byte {", ".join(str(b) for b in new)}
+""", why="Novice: the triple windmill's spots")
+    rom.write(0x1C1A8, jsr(wm) + bytes.fromhex("4E71"), expect=bytes.fromhex("43ED2364206D0BB4"),
+              why="the area list's copy: Novice gets the windmill spots")
