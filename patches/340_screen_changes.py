@@ -5161,7 +5161,7 @@ nd_common: .word {W(common_c and fix_runs(common_c))}
               why="palette 10 in a time trial: the zap tally's gold and red")
     t_scb3 = (((496 - TALLY_Y) & 0x1FF) << 7) | 1
     tv_prev = rom.u32(0x1294)
-    tv = rom.place_code(f"""
+    tv_src = f"""
     tst.b 0x{PLUS_OFF:X}
     bne.w 9f
     tst.w 0x10A87E                      | (the main loop busy: the port may be in use)
@@ -5276,7 +5276,8 @@ nd_common: .word {W(common_c and fix_runs(common_c))}
 tv_shake: .byte {", ".join(str(v & 0xFF) for v in TALLY_SHAKE)}
     .even
 tv_tiles: .word {W(ttab)}
-""", why="TIME TRIAL: the zap tally")
+"""
+    tv = rom.place_code(tv_src, why="TIME TRIAL: the zap tally")
     rom.write(0x1294, tv.to_bytes(4, "big"), expect=tv_prev.to_bytes(4, "big"), why="vblank: the zap tally")
 
     # TIME TRIAL on PRACTICE: out of time skipped the results. A practice miss ends at 0x97BA (after its last
@@ -5320,7 +5321,8 @@ tv_tiles: .word {W(ttab)}
     # A squeeze that would zap: further out. A rod wedged where nothing within PUSH_RADII is free (novice's slot
     # reel by the 777 machine, the user's new_73: standing still, zapped again every time COOL ran out) - when a touch
     # would cost a zap and the push found nowhere, the nearest spot FAR_RADII px away (8 directions) clear of the
-    # things and the walls, with no wall on the way there (tested every 8 px): the rod goes there, the one zap taken.
+    # things and the walls, with nothing on the way there (walls or things, every 4 px past the first 8): the rod
+    # goes there, the one zap taken.
     # The spot also FAR_MARGIN px clear of the things each way (not a passing gap between a reel's symbols - the
     # first try landed in one and was carried on to the next zap). (A few frames' work at most, only at such a zap.)
     FAR_MARGIN = 12
@@ -5383,9 +5385,9 @@ tv_tiles: .word {W(ttab)}
     tst.b %d0
     bne.s 5f
     dbf %d1,6b
-    moveq #8,%d1                        | no wall on the way: every 8 px
-2:  cmp.w %d5,%d1
-    bcc.s 4f
+    moveq #8,%d1                        | nothing on the way (walls or things): every 4 px from 8 px out (the
+2:  cmp.w %d5,%d1                       | first 8: the edge it's pressed on) - not out through a cage's bar
+    bcc.s 4f                            | (expert's cart, the user's cart1: walls only were checked)
     move.w %d2,%d0
     muls %d1,%d0
     add.w %d6,%d0
@@ -5394,9 +5396,9 @@ tv_tiles: .word {W(ttab)}
     muls %d1,%d0
     add.w %d7,%d0
     move.w %d0,14(%a3)
-    jsr 0x{p_testw:X}
+    jsr 0x{p_test:X}
     bne.s 5f
-    addq.w #8,%d1
+    addq.w #4,%d1
     bra.s 2b
 4:  move.w %d2,%d0                      | there
     muls %d5,%d0
@@ -5406,11 +5408,13 @@ tv_tiles: .word {W(ttab)}
     add.w %d7,%d1
     move.w %d0,12(%a3)
     move.w %d1,14(%a3)
-    move.w %d0,0x108EA6
-    move.w %d1,0x108EAA
-    move.w %d0,0x108EAE
-    move.w %d1,0x108EB0
-    bra.s 8f
+    move.w %d0,0xEA6(%a5)               | (a5 = 0x108000)
+    move.w %d1,0xEAA(%a5)
+    move.w %d0,0xEAE(%a5)
+    move.w %d1,0xEB0(%a5)
+    clr.w 0x{SQZ:X}                     | a free spot: not squeezed - the push works again next frame (the
+    nop                                 | push's SQZ_LEN frames of no search let expert's cart bar slide over
+    bra.s 8f                            | the rod, the user's cart1)
 5:  dbf %d4,1b
     move.w %d6,12(%a3)                  | nowhere: as it was
     move.w %d7,14(%a3)
@@ -5421,3 +5425,18 @@ zw_tab: .word {", ".join(str(v) for v in far_tab)}
 """, why="TIME TRIAL: a squeeze that would zap - out further")
     for a in z_sites:
         rom.write(a, jsr(zw), expect=z_pat[:6], why="a zap site's push: out further when squeezed")
+
+    # The zap tally drawn by the main loop, not the vblank: in a busy stretch (expert after its first checkpoint) the
+    # main loop runs past the vblank, which then skipped the tally every frame - after a screen change cleared the
+    # sprites it never came back (the user, 2026-12-15, new_75). The main loop's own call (0x1066: the port is ours
+    # there) draws it now; the vblank's is skipped (a bra over its busy check).
+    assert rom.data[tv + 10:tv + 16] == bytes.fromhex("4A790010A87E") and rom.u16(tv + 16) == 0x6600
+    t9 = tv + 18 + (rom.u16(tv + 18) ^ 0x8000) - 0x8000
+    rom.write(tv + 10, bytes.fromhex("6000") + (t9 - (tv + 12)).to_bytes(2, "big") + bytes.fromhex("4E714E714E71"),
+              expect=rom.data[tv + 10:tv + 20], why="the zap tally: not in the vblank")
+    tm_prev = rom.u32(0x1068)
+    tm_src = tv_src.replace("    tst.w 0x10A87E                      | (the main loop busy: the port may be in use)\n    bne.w 9f\n", "", 1)
+    tm_src = tm_src.replace("9:  jmp 0x%X" % tv_prev, "9:  jmp 0x%X" % tm_prev, 1)
+    assert tm_src.count("0x10A87E") == 0 and ("jmp 0x%X" % tm_prev) in tm_src
+    tm = rom.place_code(tm_src, why="TIME TRIAL: the zap tally, from the main loop")
+    rom.write(0x1068, tm.to_bytes(4, "big"), expect=tm_prev.to_bytes(4, "big"), why="the main loop: the zap tally")
