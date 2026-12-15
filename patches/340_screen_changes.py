@@ -4712,3 +4712,563 @@ teal: .word {", ".join("0x%04X" % c for c in TEAL)}
     rom.write(0x1B446, teal.to_bytes(4, "big"), expect=wall_prev.to_bytes(4, "big"), why="2P CHALLENGE: the wallpaper teal")
     rom.write(p2_src + 2, teal_tab.to_bytes(4, "big"), expect=(0x4800C + 0x6A20).to_bytes(4, "big"),
               why="2P CHALLENGE's rules screen: teal")
+
+    # TIME TRIAL's results screen: its way in. It was made for after the goal's course table, which the game reaches
+    # through its screen change (black, the sprites off); the GOAL! screen's initials entry now goes straight to it,
+    # so its wallpaper was built while the course still showed, in the course's colours (an orange wallpaper and a
+    # half-cleared screen for a moment, seen in MAME). The results now start with the zap's black-out (dark: the black
+    # cover, palettes 16-253 black, the system ROM's clear), and with the rankings' music (MUSIC 02, picked
+    # 2026-12-15) - the course table that played SELECT is skipped in a time trial.
+    RANK_MUSIC = 0x800D
+    r_open = bytes.fromhex("13FC0001") + OWN.to_bytes(4, "big") + bytes.fromhex("4BF9001080004EB900C004C2")
+    r_at = rom.data.find(r_open, res, res + 0x400)
+    assert r_at > 0 and rom.data.find(r_open, r_at + 1, res + 0x400) < 0, "the results' opening"
+    r_start = rom.place_code(f"""
+    jsr 0x{dark:X}                      | black: the cover, the colours, the sprites cleared
+    move.b #1,0x{OWN:X}                 | (the instruction replaced)
+    movem.l %d0-%d7/%a0-%a6,-(%sp)
+    move.w #0x{RANK_MUSIC:X},%d0
+    jsr 0x243C
+    movem.l (%sp)+,%d0-%d7/%a0-%a6
+    rts
+""", why="TIME TRIAL results: black first, the rankings' music")
+    rom.write(r_at, jsr(r_start) + bytes.fromhex("4E71"), expect=r_open[:8], why="TIME TRIAL results: their way in")
+
+    # TRY AGAIN after a goal: the game's restart (0x9A50) straight from the results showed the traffic light and the
+    # clock on black for a frame before the course came in. A miss reaches the same restart after the black-out (dark)
+    # - so TRY AGAIN goes through it too.
+    again_jmp = bytes.fromhex("4EF900009A50")
+    again_at = rom.data.find(again_jmp, res, res + 0x100)
+    assert again_at > 0 and rom.data.find(again_jmp, again_at + 1, res + 0x100) < 0, "the results' TRY AGAIN"
+    again = rom.place_code(f"""
+    jsr 0x{dark:X}
+    jmp 0x9A50
+""", why="TIME TRIAL: TRY AGAIN through the black-out")
+    rom.write(again_at, bytes.fromhex("4EF9") + again.to_bytes(4, "big"), expect=again_jmp, why="TRY AGAIN: black first")
+
+    # TIME TRIAL: zaps off the clock, a zap tally on the course, the results reworked (the user's picks of the
+    # mock-ups, 2026-12-15). The clock now shows the time only: a zap no longer adds its 5 s there (zap_touch's addi
+    # gone) and the clock no longer flashes yellow (clk_body reads no FLASH). A run's TOTAL (the time + 5 s a zap) is
+    # what ranks it: the records' +0 now holds that total (the checkpoints are the clock's, without penalties). The
+    # 5:00 limit counts the clock alone.
+    pen_add = bytes.fromhex("0679") + PENALTY.to_bytes(2, "big") + TT_T.to_bytes(4, "big")
+    rom.write(find_once(rom, pen_add, "zap_touch's 5 s on the clock", lo=0x020000), bytes.fromhex("4E714E714E71"),
+              expect=pen_add, why="TIME TRIAL: a zap's 5 s off the clock")
+    flash_rd = bytes.fromhex("3039") + FLASH.to_bytes(4, "big")
+    rom.write(find_once(rom, flash_rd, "clk_body's flash", lo=0x020000), bytes.fromhex("70004E714E71"),
+              expect=flash_rd, why="TIME TRIAL: the clock no longer flashes on a zap")
+    rec_tot = rom.place_code(f"""
+    subq.w #6,%d0                       | (the instruction replaced: the clock's own time)
+    move.l %d1,-(%sp)
+    moveq #0,%d1
+    move.w 0x{CUR_ZAPS:X},%d1
+    mulu #{PENALTY},%d1
+    andi.l #0xFFFF,%d0
+    add.l %d1,%d0                       | the total: the time + 5 s a zap
+    cmpi.l #0xFFFE,%d0
+    bls.s 1f
+    move.l #0xFFFE,%d0
+1:  move.l (%sp)+,%d1
+    tst.w -16(%a0)                      | (the instruction replaced: the record's time - a0 past the copy)
+    rts
+""", why="TIME TRIAL: records ranked by the total")
+    for course in range(4):
+        e = TTB + 16 * course
+        pat = bytes.fromhex("5D404A79") + e.to_bytes(4, "big")
+        rom.write(find_once(rom, pat, "a time trial record's compare", lo=0x020000), jsr(rec_tot) + bytes.fromhex("4E71"),
+                  expect=pat, why="TIME TRIAL: a record's total")
+
+    # The results: the box as tall as the course needs (its rows: the checkpoints, GOAL, ZAP PENALTIES, TOTAL),
+    # centred between the heading and the menu; BEST = the course's record as it stands (this run's, when it set
+    # it); this run's times white (fix palette 7, palette 6 with white letters - saved and put back) unless it set
+    # the record (gold, as BEST); OUT OF TIME small and white, in TOTAL's row.
+    P7_SAVE = 0x10EDC8                  # (spare RAM) 32 bytes: fix palette 7 while the results show
+    WHITE_RGB = [(255, 255, 255), (255, 255, 255), (246, 246, 250), (236, 236, 244), (226, 226, 236),
+                 (214, 214, 228), (200, 200, 218)]          # the white letters' colours 1-7 (the gold's shading)
+    c5 = lambda v: v * 31 // 255
+    white = [ng(c5(r), c5(g), c5(b)) for r, g, b in WHITE_RGB]
+    nr_r0, nr_r1, nr_sc = [], [], []
+    common_c, course_l, total_l, out_l = {}, [], [], []
+    head_cells(common_c, 13, HEAD_R, "RESULTS")
+    box_cells(common_c, MENU_C0, MENU_R0, MENU_C1, MENU_R0 + 5)
+    tall_cells(common_c, MENU_C0 + 3, MENU_R0 + 1, "TRY AGAIN")
+    tall_cells(common_c, MENU_C0 + 3, MENU_R0 + 3, "EXIT")
+    for course in range(4):
+        n = NCP[course] + 3
+        h = 2 * n + 6
+        r0 = BOX_R0 + (BOX_R1 - BOX_R0 + 1 - h) // 2
+        nr_r0.append(r0)
+        nr_r1.append(r0 + h - 1)
+        nr_sc.append((((496 - 8 * (r0 + 4 - 2)) & 0x1FF) << 7) | n)   # the backing: the heads' row to the last item's
+        cells = {}
+        tall_cells(cells, 20 - len(NAMES[course]) // 2, r0 + 1, NAMES[course])
+        small_cells(cells, TIME_C, r0 + 4, "TIME")
+        small_cells(cells, BEST_C, r0 + 4, "BEST")
+        labels = ["CHECKPOINT %d" % (i + 1) for i in range(NCP[course])] + ["GOAL", "ZAP PENALTIES"]
+        for i, l in enumerate(labels):
+            small_cells(cells, LABEL_C, r0 + 5 + 2 * i, l)
+        course_l.append(fix_runs(cells))
+        cells = {}
+        small_cells(cells, LABEL_C, r0 + 5 + 2 * (n - 1), "TOTAL")
+        total_l.append(fix_runs(cells))
+        cells = {}
+        small_cells(cells, 20 - 11 // 2, r0 + 5 + 2 * (n - 1), "OUT OF TIME")
+        out_l.append(fix_runs({k: (v & 0x0FFF) | 0x7000 for k, v in cells.items()}))
+    # the results' own code, found by its bytes
+    r_numbers = rom.data.find(bytes.fromhex("3C390010808647FA"), res, res + 0x1000)
+    assert r_numbers > 0, "the results' r_numbers"
+    common_at = rom.data.find(b"".join((x & 0xFFFF).to_bytes(2, "big") for x in common), res, res + 0x2000)
+    assert common_at > 0, "the results' r_common"
+    lea_at = next(a for a in range(res, res + 0x400, 2) if rom.u16(a) == 0x45FA
+                  and a + 2 + (rom.u16(a + 2) ^ 0x8000) - 0x8000 == common_at)
+    assert rom.u16(lea_at + 4) == 0x6100
+    r_runs = lea_at + 6 + (rom.u16(lea_at + 6) ^ 0x8000) - 0x8000
+    num_at = next(a for a in range(lea_at, lea_at + 0x80, 2) if rom.u16(a) == 0x6100
+                  and a + 2 + (rom.u16(a + 2) ^ 0x8000) - 0x8000 == r_numbers)
+    sc_pat = bytes.fromhex("317C%04X0002" % b_scb3)
+    sc_at = rom.data.find(sc_pat, res, res + 0x1000)
+    assert sc_at > 0 and rom.data.find(sc_pat, sc_at + 1, res + 0x1000) < 0, "r_backing's height"
+    ex_pat = bytes.fromhex("4EB900C004C241F9003C0000317C00010004")
+    ex_at = rom.data.find(ex_pat, res, res + 0x1000)
+    assert ex_at > 0 and rom.data.find(ex_pat, ex_at + 1, res + 0x1000) < 0, "the results' way out"
+    LS = lambda lists: chr(10).join(".word %s" % W(x) for x in lists)
+    nr = rom.place_code(f"""
+    bra.w new_draw                      | +0 the screen (in place of r_common, the course's, NEW RECORD / OUT OF TIME)
+    bra.w new_numbers                   | +4 the times (r_numbers)
+    bra.w nr_scb3                       | +8 the backing's place and height (r_backing)
+    jsr 0xC004C2                        | +12 the way out: the text off, palette 7 back
+    movem.l %d0/%a0-%a1,-(%sp)
+    lea 0x{P7_SAVE:X},%a0
+    lea 0x4000E0,%a1
+    moveq #7,%d0
+1:  move.l (%a0)+,(%a1)+
+    dbf %d0,1b
+    movem.l (%sp)+,%d0/%a0-%a1
+    rts
+
+new_draw:                               | (at the vblank's start)
+    movem.l %d0-%d7/%a0-%a4,-(%sp)
+    lea 0x4000E0,%a0                    | palette 7 saved, then palette 6 with white letters
+    lea 0x{P7_SAVE:X},%a1
+    moveq #7,%d0
+1:  move.l (%a0)+,(%a1)+
+    dbf %d0,1b
+    lea 0x4000C0,%a0
+    lea 0x4000E0,%a1
+    moveq #7,%d0
+1:  move.l (%a0)+,(%a1)+
+    dbf %d0,1b
+    lea nd_white(%pc),%a0
+    lea 0x4000E2,%a1
+    moveq #6,%d0
+1:  move.w (%a0)+,(%a1)+
+    dbf %d0,1b
+    lea nd_common(%pc),%a2
+    jsr 0x{r_runs:X}
+    move.w 0x108086,%d0                 | the box: columns 2-37, rows r0-r1
+    lea nd_tab(%pc),%a1
+    moveq #0,%d6
+    move.b (%a1,%d0.w),%d6
+    moveq #0,%d7
+    move.b 8(%a1,%d0.w),%d7
+    lea 0x3C0000,%a0
+    move.w #1,4(%a0)
+    moveq #2,%d3
+2:  lea nd_mid(%pc),%a1
+    cmpi.w #2,%d3
+    bne.s 3f
+    lea nd_left(%pc),%a1
+    bra.s 4f
+3:  cmpi.w #37,%d3
+    bne.s 4f
+    lea nd_right(%pc),%a1
+4:  move.w %d3,%d1
+    lsl.w #5,%d1
+    add.w %d6,%d1
+    addi.w #0x7000,%d1
+    move.w %d1,(%a0)
+    nop
+    nop
+    move.w (%a1),2(%a0)                 | the top
+    move.w %d6,%d2
+    addq.w #1,%d2
+5:  cmp.w %d7,%d2
+    bcc.s 6f
+    move.w %d2,%d1                      | the sides: odd rows from the top 2(a1), even 4(a1)
+    sub.w %d6,%d1
+    andi.w #1,%d1
+    add.w %d1,%d1
+    neg.w %d1
+    addq.w #4,%d1
+    move.w (%a1,%d1.w),2(%a0)
+    addq.w #1,%d2
+    bra.s 5b
+6:  move.w 6(%a1),2(%a0)                | the bottom
+    addq.w #1,%d3
+    cmpi.w #37,%d3
+    bls.s 2b
+    move.w 0x108086,%d0                 | the course's text, then TOTAL or OUT OF TIME
+    lsl.w #2,%d0
+    lea nd_course(%pc),%a1
+    move.l (%a1,%d0.w),%a2
+    jsr 0x{r_runs:X}
+    lea nd_total(%pc),%a1
+    tst.b 0x{RES_OUT:X}
+    beq.s 7f
+    lea nd_out(%pc),%a1
+7:  move.l (%a1,%d0.w),%a2
+    jsr 0x{r_runs:X}
+    movem.l (%sp)+,%d0-%d7/%a0-%a4
+    rts
+
+nr_scb3:                                | a0 = the port, at sprite {SPR_B}'s height word
+    move.w 0x108086,%d0
+    add.w %d0,%d0
+    move.w nd_sc(%pc,%d0.w),2(%a0)
+    rts
+nd_sc: .word {W(nr_sc)}
+
+new_numbers:                            | the rows: this run's TIME, the record's BEST
+    movem.l %d0-%d7/%a0-%a4,-(%sp)
+    move.w 0x108086,%d0
+    move.w %d0,%d1
+    lsl.w #4,%d1
+    lea 0x{TTB:X},%a4                   | a4 = the course's record (as it stands)
+    adda.w %d1,%a4
+    lea nd_tab(%pc),%a1
+    moveq #0,%d7
+    move.b (%a1,%d0.w),%d7
+    addq.w #5,%d7                       | d7 = the row
+    moveq #0,%d6
+    move.b 4(%a1,%d0.w),%d6             | d6 = checkpoints
+    move.w 0x{CUR_ZAPS:X},%d0           | d3 = this run's total
+    bsr.w nn_pen
+    moveq #0,%d3
+    move.w 0x{TT_T:X},%d3
+    add.l %d0,%d3
+    cmpi.l #0xFFFE,%d3
+    bls.s 1f
+    move.l #0xFFFE,%d3
+1:  move.w #0x7000,%d5                  | d5 = TIME's palette: white, gold if this run set the record
+    tst.b 0x{RES_OUT:X}
+    bne.s 2f
+    tst.w 0x{OLD:X}
+    beq.s 1f
+    cmp.w 0x{OLD:X},%d3
+    bcc.s 2f
+1:  move.w #0x6000,%d5
+2:  lea 0x{CUR_SPL:X},%a2
+    lea 2(%a4),%a3
+    moveq #0,%d4
+3:  cmp.w %d6,%d4                       | the checkpoints
+    bcc.s 5f
+    moveq #-1,%d0
+    cmp.w 0x{PREV_ZONE:X},%d4
+    bcc.s 4f
+    move.w (%a2),%d0
+4:  moveq #{TIME_C},%d1
+    bsr.w nn_time
+    moveq #-1,%d0
+    tst.w (%a4)
+    beq.s 41f
+    move.w (%a3),%d0
+41: bsr.w nn_best
+    addq.l #2,%a2
+    addq.l #2,%a3
+    addq.w #2,%d7
+    addq.w #1,%d4
+    bra.s 3b
+5:  moveq #-1,%d0                       | GOAL: the time without the zaps
+    tst.b 0x{RES_OUT:X}
+    bne.s 6f
+    move.w 0x{TT_T:X},%d0
+6:  moveq #{TIME_C},%d1
+    bsr.w nn_time
+    moveq #-1,%d0
+    tst.w (%a4)
+    beq.s 61f
+    move.w 8(%a4),%d0
+    bsr.w nn_pen
+    move.w (%a4),%d1
+    sub.w %d0,%d1
+    move.w %d1,%d0
+61: bsr.w nn_best
+    addq.w #2,%d7
+    move.w 0x{CUR_ZAPS:X},%d0           | ZAP PENALTIES
+    bsr.w nn_pen
+    moveq #{TIME_C},%d1
+    bsr.w nn_time
+    moveq #-1,%d0
+    tst.w (%a4)
+    beq.s 71f
+    move.w 8(%a4),%d0
+    bsr.w nn_pen
+71: bsr.w nn_best
+    addq.w #2,%d7
+    tst.b 0x{RES_OUT:X}                 | TOTAL (out of time: OUT OF TIME there instead)
+    bne.s 8f
+    move.w %d3,%d0
+    moveq #{TIME_C},%d1
+    bsr.w nn_time
+    moveq #-1,%d0
+    tst.w (%a4)
+    beq.s 81f
+    move.w (%a4),%d0
+81: bsr.w nn_best
+8:  tst.w (%a4)                         | the record's initials, after BEST
+    beq.s 9f
+    move.w 0x108086,%d0
+    lea nd_tab(%pc),%a1
+    moveq #0,%d1
+    move.b (%a1,%d0.w),%d1
+    addi.w #0x{0x7000 + 32 * (BEST_C + 5) + 4:X},%d1
+    lea 0x3C0000,%a0
+    move.w #32,4(%a0)
+    move.w %d1,(%a0)
+    lea 10(%a4),%a1
+    moveq #2,%d2
+91: moveq #0,%d0
+    move.b (%a1)+,%d0
+    addi.w #0x6F00 - 0x30,%d0
+    move.w %d0,2(%a0)
+    dbf %d2,91b
+9:  movem.l (%sp)+,%d0-%d7/%a0-%a4
+    rts
+
+nn_pen:                                 | d0.w = zaps -> d0.l = their 5 s each, frames (at most 0xFFFE)
+    andi.l #0xFFFF,%d0
+    mulu #{PENALTY},%d0
+    cmpi.l #0xFFFE,%d0
+    bls.s 1f
+    move.l #0xFFFE,%d0
+1:  rts
+
+nn_best:                                | d0 = frames (-1 none): in BEST's column, gold
+    move.w %d5,-(%sp)
+    move.w #0x6000,%d5
+    moveq #{BEST_C},%d1
+    bsr.s nn_time
+    move.w (%sp)+,%d5
+    rts
+
+nn_time:                                | d0 = frames (-1 none), d1 = column, d7 = row, d5 = palette: M:SS.T
+    lsl.w #5,%d1
+    add.w %d7,%d1
+    addi.w #0x7000,%d1
+    lea 0x3C0000,%a0
+    move.w #32,4(%a0)
+    move.w %d1,(%a0)
+    cmpi.w #-1,%d0
+    bne.s 1f
+    moveq #5,%d2
+0:  move.w #0x6EC0,2(%a0)
+    dbf %d2,0b
+    rts
+1:  cmpi.w #35994,%d0                   | (9:59.9 at most)
+    bls.s 2f
+    move.w #35994,%d0
+2:  andi.l #0xFFFF,%d0
+    divu #6,%d0                         | tenths
+    andi.l #0xFFFF,%d0
+    divu #600,%d0                       | minutes, tenths left
+    move.w %d0,%d2
+    bsr.s nn_dig
+    move.w #0x0F0A,%d2                  | :
+    or.w %d5,%d2
+    move.w %d2,2(%a0)
+    swap %d0
+    andi.l #0xFFFF,%d0
+    divu #100,%d0                       | the seconds' tens
+    move.w %d0,%d2
+    bsr.s nn_dig
+    swap %d0
+    andi.l #0xFFFF,%d0
+    divu #10,%d0
+    move.w %d0,%d2
+    bsr.s nn_dig
+    move.w #0x0EFD,%d2                  | .
+    or.w %d5,%d2
+    move.w %d2,2(%a0)
+    swap %d0
+    move.w %d0,%d2
+nn_dig:                                 | d2 = a digit
+    addi.w #0x0F00,%d2
+    or.w %d5,%d2
+    move.w %d2,2(%a0)
+    rts
+
+nd_tab: .byte {", ".join(str(v) for v in nr_r0 + NCP + nr_r1)}
+    .even
+nd_left: .word 0x65EE, 0x6601, 0x6611, 0x65FE
+nd_right: .word 0x6600, 0x6602, 0x6612, 0x6610
+nd_mid: .word 0x65EF, 0x6EC0, 0x6EC0, 0x65FF
+nd_white: .word {W(white)}
+nd_course: .long {", ".join("nd_c%d" % i for i in range(4))}
+nd_total: .long {", ".join("nd_t%d" % i for i in range(4))}
+nd_out: .long {", ".join("nd_o%d" % i for i in range(4))}
+nd_common: .word {W(common_c and fix_runs(common_c))}
+{"".join("nd_c%d: .word %s%snd_t%d: .word %s%snd_o%d: .word %s%s" % (i, W(course_l[i]), chr(10), i, W(total_l[i]), chr(10), i, W(out_l[i]), chr(10)) for i in range(4))}
+""", why="TIME TRIAL results: the box to the course's size, TOTAL, white times")
+    rom.write(lea_at, jsr(nr) + bytes([0x60, num_at - (lea_at + 8)]), expect=rom.data[lea_at:lea_at + 8],
+              why="TIME TRIAL results: the new screen")
+    rom.write(r_numbers, bytes.fromhex("4EF9") + (nr + 4).to_bytes(4, "big"), expect=bytes.fromhex("3C3900108086"),
+              why="TIME TRIAL results: the new rows")
+    rom.write(sc_at, jsr(nr + 8), expect=sc_pat, why="TIME TRIAL results: the backing to the box")
+    rom.write(ex_at, jsr(nr + 12), expect=ex_pat[:6], why="TIME TRIAL results: palette 7 back on the way out")
+
+    # The zap tally: ZAPS n under the clock while a time trial plays (step 36), in sprites 350-353 (unused in play:
+    # a census of several courses, 2026-12-15) so it can shake: a zap (FLASH, 60 frames) shakes it side to side for
+    # TALLY_SHAKE and blinks it red (6 frames red, 6 gold). Its colours are palette 10 (the clock's old yellow flash -
+    # unused in play; zap_vbl loads it each frame while a time trial plays): 1-7 gold (the results' letters), 8-13
+    # and 15 red. Drawn at the vblank's start, only when the main loop isn't busy (it may be using the VRAM's port).
+    TALLY = 0x10EDC7                    # (spare RAM) byte: the tally is up
+    TALLY_SPR, TALLY_X, TALLY_Y = 350, 240, 48      # first sprite; ZAPS' left (px); the row's top (px)
+    TALLY_SHAKE = [2, -2, 2, -2, 1, -1, 1, -1, 1, 0, -1, 0]     # px left / right, 2 frames each
+    TALLY_RED = 6                       # frames a blink step (red, then gold)
+    GOLD_RGB = [(255, 255, 255), (255, 233, 22), (255, 217, 14), (255, 190, 14), (255, 169, 8), (255, 152, 8),
+                (255, 117, 0)]
+    RED_RGB = [(255, 255, 255), (255, 120, 120), (255, 96, 96), (255, 72, 72), (240, 48, 48), (224, 32, 32),
+               (200, 16, 16)]
+    tpal = [0] * 16
+    for i, (g, r) in enumerate(zip(GOLD_RGB, RED_RGB)):
+        tpal[1 + i] = ng(*map(c5, g))
+        tpal[[8, 9, 10, 11, 12, 13, 15][i]] = ng(*map(c5, r))
+    red_of = {i + 1: c for i, c in enumerate([8, 9, 10, 11, 12, 13, 15])}
+
+    def glyphs(chars, red):
+        px = [[0] * 16 for _ in range(16)]
+        for k, ch in enumerate(chars):
+            g = rom.fix_tile(0xF00 + ord(ch) - 0x30)
+            for y in range(8):
+                for x in range(8):
+                    v = g[y][x]
+                    px[y][8 * k + x] = red_of.get(v, v) if red else v
+        t = rom.add_sprite_tile(px, why="the zap tally: " + chars)
+        return [t & 0xFFFF, (10 << 8) | ((t >> 16) << 4)]
+    ttab = []
+    for red in (False, True):
+        for chars in ["ZA", "PS"] + [str(d) for d in range(10)]:
+            ttab += glyphs(chars, red)
+    yellow_b = b"".join(c.to_bytes(2, "big") for c in yellow)
+    yel_at = find_once(rom, yellow_b, "zap_vbl's yellow", lo=0x020000)
+    rom.write(yel_at, b"".join(c.to_bytes(2, "big") for c in tpal), expect=yellow_b,
+              why="palette 10 in a time trial: the zap tally's gold and red")
+    t_scb3 = (((496 - TALLY_Y) & 0x1FF) << 7) | 1
+    tv_prev = rom.u32(0x1294)
+    tv = rom.place_code(f"""
+    tst.b 0x{PLUS_OFF:X}
+    bne.w 9f
+    tst.w 0x10A87E                      | (the main loop busy: the port may be in use)
+    bne.w 9f
+    movem.l %d0-%d4/%a0-%a1,-(%sp)
+    lea 0x3C0000,%a0
+    move.w 4(%a0),-(%sp)                | (the port's step, put back after)
+    cmpi.b #1,0x{TT_RAM:X}
+    bne.w 7f
+    cmpi.w #8,0x102960
+    bne.w 7f
+    cmpi.w #36,0x10806C
+    bne.w 7f
+    st 0x{TALLY:X}
+    moveq #0,%d2                        | d2 = the shake (px), d3 = gold 0 / red {12 * 4}
+    moveq #0,%d3
+    move.w 0x{FLASH:X},%d0
+    beq.s 3f
+    moveq #{FLASH_LEN},%d1
+    sub.w %d0,%d1                       | frames since the zap
+    bmi.s 3f
+    move.w %d1,%d0
+    lsr.w #1,%d0
+    cmpi.w #{len(TALLY_SHAKE)},%d0
+    bcc.s 1f
+    lea tv_shake(%pc),%a1
+    move.b (%a1,%d0.w),%d2
+    ext.w %d2
+1:  andi.l #0xFFFF,%d1
+    divu #{TALLY_RED},%d1
+    btst #0,%d1
+    bne.s 3f
+    moveq #{12 * 4},%d3
+3:  lea tv_tiles(%pc),%a1
+    adda.w %d3,%a1
+    move.w #1,4(%a0)
+    move.w #{64 * TALLY_SPR},(%a0)      | ZA
+    nop
+    move.w (%a1),2(%a0)
+    move.w 2(%a1),2(%a0)
+    move.w #{64 * (TALLY_SPR + 1)},(%a0)    | PS
+    nop
+    move.w 4(%a1),2(%a0)
+    move.w 6(%a1),2(%a0)
+    move.w 0x{CUR_ZAPS:X},%d0           | the count: tens (if any), units
+    cmpi.w #99,%d0
+    bls.s 4f
+    moveq #99,%d0
+4:  andi.l #0xFFFF,%d0
+    divu #10,%d0
+    move.w %d0,%d4                      | d4 = tens
+    swap %d0                            | d0 = units
+    lsl.w #2,%d0
+    move.w #{64 * (TALLY_SPR + 3)},(%a0)
+    nop
+    move.w 8(%a1,%d0.w),2(%a0)
+    move.w 10(%a1,%d0.w),2(%a0)
+    move.w %d4,%d0
+    lsl.w #2,%d0
+    move.w #{64 * (TALLY_SPR + 2)},(%a0)
+    nop
+    move.w 8(%a1,%d0.w),2(%a0)
+    move.w 10(%a1,%d0.w),2(%a0)
+    move.w #{0x8000 + TALLY_SPR},(%a0)  | full size
+    nop
+    moveq #3,%d0
+5:  move.w #0x0FFF,2(%a0)
+    dbf %d0,5b
+    move.w #{0x8200 + TALLY_SPR},(%a0)  | the row; the tens shown only from 10
+    nop
+    move.w #0x{t_scb3:04X},2(%a0)
+    move.w #0x{t_scb3:04X},2(%a0)
+    moveq #0,%d0
+    tst.w %d4
+    beq.s 6f
+    move.w #0x{t_scb3:04X},%d0
+6:  move.w %d0,2(%a0)
+    move.w #0x{t_scb3:04X},2(%a0)
+    move.w #{0x8400 + TALLY_SPR},(%a0)  | the places (and the shake)
+    nop
+    move.w #{TALLY_X},%d0
+    add.w %d2,%d0
+    lsl.w #7,%d0
+    move.w %d0,2(%a0)
+    move.w #{TALLY_X + 16},%d0
+    add.w %d2,%d0
+    lsl.w #7,%d0
+    move.w %d0,2(%a0)
+    move.w #{TALLY_X + 40},%d0          | tens
+    add.w %d2,%d0
+    move.w %d0,%d1
+    lsl.w #7,%d0
+    move.w %d0,2(%a0)
+    tst.w %d4                           | units: after the tens, or in their place
+    beq.s 61f
+    addq.w #8,%d1
+61: lsl.w #7,%d1
+    move.w %d1,2(%a0)
+    bra.s 8f
+7:  tst.b 0x{TALLY:X}                   | not playing: the tally off
+    beq.s 8f
+    clr.b 0x{TALLY:X}
+    move.w #1,4(%a0)
+    move.w #{0x8200 + TALLY_SPR},(%a0)
+    nop
+    moveq #3,%d0
+71: move.w #0,2(%a0)
+    dbf %d0,71b
+8:  move.w (%sp)+,4(%a0)
+    movem.l (%sp)+,%d0-%d4/%a0-%a1
+9:  jmp 0x{tv_prev:X}
+tv_shake: .byte {", ".join(str(v & 0xFF) for v in TALLY_SHAKE)}
+    .even
+tv_tiles: .word {W(ttab)}
+""", why="TIME TRIAL: the zap tally")
+    rom.write(0x1294, tv.to_bytes(4, "big"), expect=tv_prev.to_bytes(4, "big"), why="vblank: the zap tally")
