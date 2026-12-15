@@ -5272,3 +5272,41 @@ tv_shake: .byte {", ".join(str(v & 0xFF) for v in TALLY_SHAKE)}
 tv_tiles: .word {W(ttab)}
 """, why="TIME TRIAL: the zap tally")
     rom.write(0x1294, tv.to_bytes(4, "big"), expect=tv_prev.to_bytes(4, "big"), why="vblank: the zap tally")
+
+    # TIME TRIAL on PRACTICE: out of time skipped the results. A practice miss ends at 0x97BA (after its last
+    # animation, state -10 at 0x9754): practice over, on to the course select (step 20 at 0x98E4) - it never reaches
+    # the try taken (0x99AE) where res_miss shows OUT OF TIME. In a time trial the clock at 5:00 there goes to res_miss
+    # too (its TRY AGAIN returns to the restart 0x9A50, EXIT to the title).
+    po_old = bytes.fromhex("4A790010E342")
+    assert rom.data[0x97BA:0x97C0] == po_old
+    po = rom.place_code(f"""
+    tst.b 0x{PLUS_OFF:X}
+    bne.s 9f
+    cmpi.b #1,0x{TT_RAM:X}
+    bne.s 9f
+    cmpi.w #{LIMIT},0x{TT_T:X}
+    bcs.s 9f
+    jmp 0x{res + 4:X}                   | res_miss: OUT OF TIME, the results
+9:  tst.w 0x10E342                      | (the instruction replaced: its flags)
+    rts
+""", why="TIME TRIAL: practice out of time to the results")
+    rom.write(0x97BA, jsr(po), expect=po_old, why="a practice miss's end: in a time trial at 5:00, the results")
+
+    # ...and its announcer: a miss's fall (0x96C8) says "out of time" (sound 0x24 with the time-up flag 0x10A85C)
+    # or its other line (0x26) only off practice (tst.w 0x86(a5) at 0x9720). In a time trial a time-up says it on
+    # practice too.
+    vo_old = bytes.fromhex("4A6D00866700002A")   # tst.w 0x86(a5); beq.w 0x9750
+    assert rom.data[0x9720:0x9728] == vo_old
+    vo = rom.place_code(f"""
+    tst.b 0x{PLUS_OFF:X}
+    bne.s 9f
+    cmpi.b #1,0x{TT_RAM:X}
+    bne.s 9f
+    tst.w 0x10A85C                      | a time trial's time up: Z clear - the line
+    beq.s 9f
+    rts
+9:  tst.w 0x108086                      | (the instruction replaced: practice = Z set, no line)
+    rts
+""", why="TIME TRIAL: practice's time up announced")
+    rom.write(0x9720, jsr(vo) + bytes([0x67, 0x9750 - 0x9728]), expect=vo_old,
+              why="a miss's fall: the time-up line on practice in a time trial")
