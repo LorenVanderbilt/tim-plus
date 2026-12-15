@@ -8,3 +8,5 @@ expert_goal  expert_goal  the expert course's goal: the rod zooms on 64 px into 
 pro_goal  pro_goal  the professional course's goal: the rod zooms on 64 px into the goal box, then GOAL
 options  boot  options: DIFFICULTY through all five, ROD SPEED, SOUND TEST, BABY, back, ARCADE, a course with the clock at "--"
 twop  boot  2P CHALLENGE: rules, START, practice, a miss each, the goal, the winner screen, Start to the title
+tt_entry  new_71  TIME TRIAL practice: right into the goal, initials on the GOAL! screen, black, RESULTS (RANK music)
+tt_timeout  new_72  TIME TRIAL practice: the clock runs out - the announcer, OUT OF TIME results, TRY AGAIN
