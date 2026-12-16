@@ -5495,13 +5495,26 @@ zw_tab: .word {", ".join(str(v) for v in far_tab)}
     wm_new = longer(nov, WM_START, [(sx - WM_SPOT, sy - WM_SPOT, sx + WM_SPOT, sy + WM_SPOT) for sx, sy in WM_SPOTS],
                     WM_CHECK, 0x70)
     ex_new = longer(exp, EX_START, EX_GATES, EX_CHECK, 0x60)
+    # 2P CHALLENGE: arcade mode's secret 1UPs aren't there - nor the slot machine's (area code 0x34, made 0x8000:
+    # no action), the user's call 2026-12-15
+    n2p = bytearray()
+    a = nov
+    while rom.u16(a) < 0x8000:
+        n2p += rom.data[a:a + 16]
+        a += 16
+    n2p += b"\xff\xff"
+    slots = [i for i in range(0, len(n2p) - 2, 16) if n2p[i + 14:i + 16] == b"\x00\x34"]
+    assert len(slots) == 1, "Novice's slot machine area"
+    n2p[slots[0] + 14:slots[0] + 16] = b"\x80\x00"
     wm = rom.place_code(f"""
     lea 0x10A364,%a1                    | (the instructions replaced)
     movea.l 0x108BB4,%a0
     tst.b 0x{PLUS_OFF:X}
     bne.s 9f
-    cmpi.b #1,0x{TT_RAM:X}
-    beq.s 9f
+    tst.b 0x{TT_RAM:X}                  | arcade mode only (the user, 2026-12-15): not in a time trial...
+    bne.s 9f
+    tst.b 0x{TWO_P:X}                   | ...nor 2P CHALLENGE (there Novice's slot machine pays nothing either)
+    bne.s 2f
     cmpa.l #0x{nov:X},%a0
     bne.s 1f
     lea wm_areas(%pc),%a0               | Novice: with the windmill spots
@@ -5510,10 +5523,105 @@ zw_tab: .word {", ".join(str(v) for v in far_tab)}
     bne.s 9f
     lea ex_areas(%pc),%a0               | Expert: with the zigzag's gates
 9:  rts
+2:  cmpa.l #0x{nov:X},%a0
+    bne.s 9b
+    lea n2p_areas(%pc),%a0              | 2P: Novice without the slot machine's check
+    rts
     .even
 wm_areas: .byte {", ".join(str(b) for b in wm_new)}
     .even
 ex_areas: .byte {", ".join(str(b) for b in ex_new)}
-""", why="Novice's windmill spots, expert's zigzag gates")
+    .even
+n2p_areas: .byte {", ".join(str(b) for b in n2p)}
+""", why="Novice's windmill spots, expert's zigzag gates, 2P's slot machine")
     rom.write(0x1C1A8, jsr(wm) + bytes.fromhex("4E71"), expect=bytes.fromhex("43ED2364206D0BB4"),
               why="the area list's copy: the secret 1UPs' spots")
+
+    # --- The slot machine's reels settle on a whole symbol (the user's pick, 2026-12-15) ----------------------------
+    # Novice's three reels (touch things of types 3 / 4, 0x19588: each scrolls 16 px a step, 48 steps a turn - six
+    # symbols, kitten / BAR / bell / 7 / chicken / cherry, each with a PASS gap, 8 steps apiece; reel 2 runs the
+    # other way) stop dead once the rod is 128 px past one, anywhere in a symbol. The slot window (0x20348) pays if
+    # their steps are within 1 of each other - one chance in hundreds. Now (Plus, Novice) a reel stopping slides on or
+    # back to its symbol's middle, a step a frame (4 at most), so three alike line up and pay. It stops at
+    # REEL_STOP px past instead, so the last reel has settled before the rod can reach the window. Reel 2 is drawn a
+    # step lower than the others, so it settles a step before them (level on screen; the check allows 1).
+    REEL_STOP = 112                         # px past a reel's x the rod stops it (the game's: 128, 60 px past the
+                                            # column's right edge; the column runs -12..68. 28, halfway across, was
+                                            # tried 2026-12-15 and dropped: the slide jumped under the rod)
+    REEL_AT = 4                             # the step within a symbol (0-7) a reel settles on
+    REEL_SETTLE = True                      # True: a stopped reel slides to its symbol's middle (the user's pick).
+                                            # False: it stops dead, as the game's (tried 2026-12-15: too hard)
+    reel = rom.place_code(f"""
+    tst.b 0x{PLUS_OFF:X}
+    bne.w 0f
+    cmpi.w #1,0x108086                  | Novice only
+    bne.w 0f
+    cmpi.w #{REEL_STOP},%d0
+    blt.w 8f                            | not yet: it spins
+{"" if REEL_SETTLE else "    moveq #-1,%d0                       | stops dead" + chr(10) + "    rts" + chr(10)}    movem.l %d1-%d3/%a1,-(%sp)
+    move.w (%a0),%d0                    | the reel's object
+    lsl.w #7,%d0
+    lea 0x100000,%a1
+    adda.w %d0,%a1
+    move.w 8(%a1),%d1                   | its step
+    andi.w #0x7FFF,%d1
+    lsr.w #2,%d1
+    move.w 32(%a0),%d2                  | part of a step: round to the nearest
+    beq.s 2f
+    clr.w 32(%a0)
+    moveq #1,%d0                        | (type 3 scrolls down, 4 up)
+    cmpi.w #3,2(%a0)
+    beq.s 3f
+    moveq #-1,%d0
+3:  muls %d2,%d0
+    sub.w %d0,8(%a0)
+    cmpi.w #8,%d2
+    bcs.s 2f
+    addq.w #1,%d1
+    cmpi.w #47,%d1
+    bls.s 2f
+    moveq #0,%d1
+2:  moveq #{REEL_AT},%d3                | where it should stop (the check's terms: reel 2's step counts down)
+    move.w %d1,%d2
+    cmpi.w #3,2(%a0)
+    beq.s 4f
+    moveq #{(REEL_AT - 1) % 8},%d3
+    moveq #46,%d2
+    sub.w %d1,%d2
+    bpl.s 4f
+    moveq #47,%d2
+4:  sub.w %d2,%d3
+    andi.w #7,%d3                       | steps on to there
+    beq.s 7f
+    moveq #1,%d2
+    cmpi.w #4,%d3
+    bls.s 5f
+    moveq #-1,%d2                       | or back, if nearer
+5:  cmpi.w #3,2(%a0)
+    beq.s 6f
+    neg.w %d2
+6:  add.w %d2,%d1
+    bpl.s 61f
+    moveq #47,%d1
+61: cmpi.w #47,%d1
+    bls.s 7f
+    moveq #0,%d1
+7:  move.w 8(%a1),%d0
+    andi.w #0x8000,%d0
+    lsl.w #2,%d1
+    or.w %d1,%d0
+    move.w %d0,8(%a1)
+    movem.l (%sp)+,%d1-%d3/%a1
+    moveq #-1,%d0                       | (minus: the spin skipped)
+    rts
+8:  moveq #0,%d0
+    rts
+0:  cmpi.w #128,%d0                     | (the instructions replaced)
+    bge.s 9f
+    moveq #0,%d0
+    rts
+9:  moveq #-1,%d0
+    rts
+""", why="Novice's slot machine: the reels settle on a symbol")
+    rom.write(0x19590, jsr(reel) + bytes.fromhex("6B6E"), expect=bytes.fromhex("0C4000806C000070"),
+              why="a reel's stop: settled on a symbol")

@@ -18,7 +18,7 @@ local lists = {}
 if m:read_u16(0x1C1A8) == 0x4EB9 then
   local h = m:read_u32(0x1C1AA)
   for a = h, h + 80, 2 do
-    if m:read_u16(a) == 0x41FA then lists[#lists + 1] = a + 2 + m:read_i16(a + 2) end
+    if m:read_u16(a) == 0x41FA and #lists < 2 then lists[#lists + 1] = a + 2 + m:read_i16(a + 2) end
   end
 end
 local function refresh()
